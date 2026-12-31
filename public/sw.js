@@ -33,7 +33,7 @@ self.addEventListener("push", (event) => {
   event.waitUntil(
     (async () => {
       let title = "New mail";
-      let body = "Something new landed in your Imbox";
+      let body = "New mail arrived";
       let data = { url: "/" };
       let badge = 1;
       try {

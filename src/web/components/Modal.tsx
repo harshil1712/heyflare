@@ -42,11 +42,11 @@ export function Confirm({ open, onClose, onConfirm, title, body, confirmLabel = 
   );
 }
 
-export function Sheet({ open, onClose, title, children, side = "right", width = 560, footer }: { open: boolean; onClose: () => void; title?: ReactNode; children: ReactNode; side?: "right" | "bottom"; width?: number; footer?: ReactNode }) {
+export function Sheet({ open, onClose, title, children, side = "right", width = 560, footer, bare }: { open: boolean; onClose: () => void; title?: ReactNode; children: ReactNode; side?: "right" | "bottom"; width?: number; footer?: ReactNode; bare?: boolean }) {
   return (
     <UiSheet open={open} onOpenChange={(o) => !o && onClose()}>
-      <SheetContent side={side} className={cn("flex flex-col gap-0 p-0", side === "right" && "w-full sm:max-w-none")} style={side === "right" ? { width: "100%", maxWidth: width } : undefined}>
-        <SheetHeader className={cn(!title && "sr-only")}>
+      <SheetContent side={side} className={cn("flex flex-col gap-0 p-0", side === "right" && "w-full sm:max-w-none")} style={side === "right" ? { width: "100%", maxWidth: width } : undefined} showCloseButton={!bare}>
+        <SheetHeader className={cn(bare || !title ? "sr-only" : undefined)}>
           <SheetTitle>{title ?? "Panel"}</SheetTitle>
           <SheetDescription className="sr-only">Panel</SheetDescription>
         </SheetHeader>

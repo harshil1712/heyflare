@@ -3,7 +3,7 @@ import { Navigate, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { api } from "../api";
-import { useAccount } from "../context/AccountContext";
+import { useMe } from "../api";
 import { AuthLayout } from "./AuthLayout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,7 +11,10 @@ import { Label } from "@/components/ui/label";
 
 // First-run only: creates the single owner of this heyflare instance.
 export default function Setup() {
-  const { setupRequired, loading, user } = useAccount();
+  const me = useMe();
+  const loading = me.isLoading;
+  const setupRequired = !!me.data?.setup_required;
+  const user = me.data?.user;
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
@@ -48,7 +51,7 @@ export default function Setup() {
         <div className="grid gap-1.5">
           <Label htmlFor="email">Email</Label>
           <Input id="email" type="email" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" />
-          <div className="text-xs text-muted-foreground">Used to log in. It doesn't have to be a Gmail address.</div>
+          <div className="text-xs text-muted-foreground">Used to log in.</div>
         </div>
         <div className="grid gap-1.5">
           <Label htmlFor="password">Password</Label>
@@ -59,7 +62,7 @@ export default function Setup() {
           {busy && <Loader2 className="animate-spin" />}
           Create my login
         </Button>
-        <p className="text-xs text-muted-foreground">Next, you'll connect one or more Gmail accounts from the Imbox.</p>
+        <p className="text-xs text-muted-foreground">Next, add your first domain from Settings.</p>
       </form>
     </AuthLayout>
   );

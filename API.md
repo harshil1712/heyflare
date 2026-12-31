@@ -1,159 +1,54 @@
-# API contract (worker ↔ web)
+# API
 
-All JSON. Auth via HttpOnly cookie `hey_session` (Bearer session ids still accepted for tooling). Errors: `{ error: string }` with 4xx/5xx.
-Account-scoped routes take the account via `X-Account-Id` header (web stores the selected account id in localStorage `hey.accountId`). If missing, worker uses the user's first account. Every account-scoped route verifies the account belongs to the session user.
+All endpoints are session-cookie authenticated except `/auth/*`. Everything below is under `/api`.
+Scope a request to a subset of mailboxes with `?mailbox=<id>` or `?domain=<id>`; neither means all mailboxes.
+Unknown or foreign ids return 404.
 
-## Auth (`/auth/*`, handled by worker)
-- `POST /auth/register` {email,name,password,invite?} -> {user}. First user OR email == SUPERADMIN_EMAIL becomes superadmin. If `registration_open` is '0', a valid invite code is required.
-- `POST /auth/login` {email,password} -> {user} (sets session cookie). MFA: `{ mfa_required, ticket }` then `POST /auth/login/2fa`.
+## Auth (`/auth`)
+- `GET /auth/status` → `{ user, setup_required }`
+- `POST /auth/setup` `{ email, name, password }` — first run only
+- `POST /auth/login` `{ email, password }` → `{}` or `{ mfa_required, ticket }`
+- `POST /auth/login/2fa` `{ ticket, code }`
 - `POST /auth/logout`
-- `GET  /auth/google/start` -> 302 to Google consent (scopes: gmail.modify, userinfo.email, userinfo.profile). Requires session.
-- `GET  /auth/google/handoff?state=` -> start Google OAuth (state minted via `POST /api/accounts/connect-link`).
-- `GET  /auth/google/callback?code&state` -> creates/updates account; 302 to `/`.
 
-## Me / settings
-- `GET  /api/me` -> {user, accounts: Account[], registration_open}
-- `PATCH /api/me` {name?, settings?} -> {user}
-- `POST /api/me/password` {current,next}
-- `GET  /api/accounts` -> Account[]
-- `PATCH /api/accounts/:id` {signature?, cover_art?, display_name?} -> Account
-- `DELETE /api/accounts/:id` (disconnect + delete data)
-- `POST /api/accounts/:id/sync` -> triggers a sync now -> {ok, added}
+## Me
+- `GET /me` → `{ user, mailboxes, domains: [{id,name}], labels, setup_required }`
+- `PATCH /me` `{ name?, settings? }` — `settings`: `{ theme, undoSendSeconds, triage, deleteAfterDays }`
+- `POST /me/password` `{ current_password, new_password }`
+- `GET/POST /me/2fa[...]` — setup, enable, recovery-codes, disable
 
-## Mail (account-scoped)
-- `GET /api/counts` -> Counts
-- `GET /api/imbox` -> ImboxResponse (new_threads = bucket imbox & seen=0; seen_threads = bucket imbox & seen=1; both exclude reply_later/set_aside/hidden bubble_up; sorted last_message_at desc; limit 200 each)
-- `GET /api/threads?bucket=feed|paper_trail|screened_out|trash|sent|everything&q=&page=&label=` -> {threads: ThreadSummary[], next_page: number|null}. `sent` = threads with any message from me. `everything` = all non-trash.
-- `GET /api/feed` -> {threads: ThreadSummary[], next_page} but each thread includes `latest_message: Message` (so the feed can render expanded content)
-- `GET /api/threads/:id` -> ThreadDetail. Marks seen=1, unread=0 (unless `?peek=1`).
-- `POST /api/threads/:id/actions` {action, ...} where action is one of:
-  - `mark_unread`, `mark_read`, `seen`
-  - `reply_later` {on:boolean}
-  - `set_aside` {on:boolean}
-  - `bubble_up` {at: number|null}  (null cancels)
-  - `move` {bucket: Bucket}  (imbox/feed/paper_trail/trash/screened_out) - only moves the thread, not the contact
-  - `rename` {subject: string|null}
-  - `note` {note: string}
-  - `merge` {thread_ids: string[]}  (merge those into :id)
-  - `labels` {add?: string[], remove?: string[]}  (label ids)
-  - `delete` (permanent, local + Gmail trash)
-  -> returns updated ThreadDetail
-- `POST /api/threads/bulk` {thread_ids: string[], action, ...same params} -> {ok}
-- `GET /api/messages/:id/attachments/:attId` -> streams attachment bytes (fetched from Gmail).
-- `GET /api/search?q=&page=` -> {threads: ThreadSummary[], next_page}
+## Mail
+- `GET /threads?folder=inbox|archive|spam|trash|sent&label=&unread=1&cursor=` → `{ important, threads, next_cursor }`.
+  `important` only appears on the first inbox page without a label filter.
+- `GET /threads/:id?peek=1` → `ThreadDetail` (marks read unless `peek=1`)
+- `POST /threads/actions` `{ ids (≤200), action, folder?, label_id?, on? }` → `{ ok, count }`
+  Actions: `move` (inbox|archive|trash), `delete` (permanent, only from trash/spam), `read`, `unread`,
+  `spam`, `not_spam`, `label`, `important`.
+- `GET /search?q=&cursor=` → `{ threads, next }` — never returns trash or spam
+- `GET /counts` → `{ inbox, spam, drafts, scheduled, by_mailbox }` (unread thread counts)
+- `GET /contacts/suggest?q=` → `[{ email, name }]`
+- `GET /messages/:id/attachments/:attId` — attachment download
 
-## Screener (account-scoped)
-- `GET /api/screener` -> {senders: {contact: Contact, threads: ThreadSummary[], suggestion: 'imbox'|'feed'|'paper_trail'}[]}
-- `POST /api/screener/decide` {contact_id, decision: 'imbox'|'feed'|'paper_trail'|'screened_out', scope?: 'all'|'account'} -> {ok}. Sets contact.screen_status and moves ALL that contact's threads currently in 'screener' or 'screened_out' to that bucket (or to screened_out). `scope` defaults to `'all'`: the decision applies to that email on every account the user has connected (rows created where missing). `'account'` limits it to the account the contact row belongs to.
-- `GET /api/screener/screened-out` -> {contacts: Contact[]}
-- Custom-domain inbound (Email Routing): when `AI` is bound and user setting `aiSpamScreen` is not false, Clef (`@cf/cloudflare/clef`) may auto-set new/pending senders to `screened_out` before they appear in the Screener. A valid `answers.spam.noul` score ≥ 0.95 triggers screening; all other scores, malformed responses, errors, and eight-second timeouts leave the sender pending. Already-screened senders and duplicate deliveries skip AI. This retains sender-level screening, including its effect on future messages; no parallel model, score report endpoint, or new migration is needed. `PATCH /api/me` with `{"settings":{"aiSpamScreen":false}}` disables it. Gmail spam still uses the SPAM label skip in sync.
-- Classifier input: bounded sender/subject/header hints plus up to 8,000 characters of the whitespace-normalized plain-text body. The snippet is only a fallback for an empty body; longer bodies are explicitly labeled as truncated. No raw MIME or attachments are sent. The eight-second deadline bounds inference before message storage; it is an application delivery policy, not a model limit.
+## Labels
+- `GET/POST /labels`, `PATCH/DELETE /labels/:id` — name ≤ 40 chars (unique, case-insensitive),
+  description ≤ 300, max 20 labels, `position` for ordering.
 
-## Contacts (account-scoped)
-- `GET /api/contacts?q=` -> MergedContact[] — **one entry per email address**, merged across the accounts in scope (screened first, then last_seen_at desc). `MergedContact` = Contact plus `mixed` (the accounts disagree about `screen_status`) and `accounts: {account_id, contact_id, screen_status, bundled}[]`. Merge rules: `screen_status` = the shared value, else the most common one with `mixed: true`; `message_count` summed; `first_seen_at` min; `last_seen_at`/`screened_at` max; `name`/`avatar_url`/`notes` = first non-empty; `id`/`account_id` = the row that heard from them most recently, which is what links and PATCH address. Narrowing the scope (`X-Account-Id: <id>`) returns just that account's people.
-- `GET /api/contacts/:id` -> {contact: MergedContact, threads: ThreadSummary[]} — `contact.id`/`account_id` stay the requested row; `threads` covers every account in scope.
-- `PATCH /api/contacts/:id` {name?, notes?, screen_status?, bundled?, scope?: 'all'|'account'} -> MergedContact. `scope` defaults to `'all'` (every connected account, like screener/decide); `'account'` touches only this row and re-buckets only that account's threads. With `'all'` the change is applied even when this row already matches, so mixed accounts get squared up.
+## Drafts & sending
+- `GET /drafts`, `GET /drafts/:id`
+- `POST /drafts` `{ mailbox_id, to, cc, bcc, subject, body_html, thread_id?, reply_to_message_id?, copy_attachments_from? }`
+- `PATCH /drafts/:id`, `DELETE /drafts/:id` — scheduled/sending drafts are locked (409)
+- `POST /drafts/:id/attachments` (multipart `file`), `GET|DELETE /drafts/:id/attachments/:attId` — 18 MB total per draft
+- `POST /send` `{ draft_id?, mailbox_id?, thread_id?, reply_to_message_id?, to?, cc?, bcc?, subject?, body_html?, send_at?, undo_seconds? }`.
+  Omitted fields fall back to the draft's stored values. `undo_seconds` (1–60) stores the draft as
+  scheduled for that many seconds so `POST /send/cancel { draft_id }` can pull it back.
+- `POST /send/cancel` `{ draft_id }`
 
-## Labels / Files (account-scoped)
-- `GET/POST /api/labels`, `PATCH/DELETE /api/labels/:id` ({name,color})
-- `GET /api/labels/:id/threads` -> {threads}
-- `GET /api/files?page=` -> {files: Attachment[], next_page}
-
-## Compose (account-scoped)
-- `GET /api/drafts` -> Draft[]; `POST /api/drafts` {...} -> Draft; `PATCH /api/drafts/:id`; `DELETE /api/drafts/:id`
-- `POST /api/send` {draft_id?, thread_id?, reply_to_message_id?, to, cc, bcc, subject, body_html, send_at?, attachments?: [{filename, mime_type, data_base64}]} -> {ok, thread_id, message_id}. If `send_at` in the future -> stored as scheduled draft (a Workflow timer sends; daily cron is the backstop). Reply threads: sets In-Reply-To/References, Gmail threadId. Sent message gets ingested into local DB immediately. Recipients get contact.screen_status='imbox' if pending (HEY auto-approves people you write to).
-- `POST /api/send/cancel` {draft_id} -> cancel a scheduled send.
-
-## Admin (superadmin only)
-- `GET /api/admin/stats` -> AdminStats
-- `GET /api/admin/users` -> AdminUser[]
-- `PATCH /api/admin/users/:id` {disabled?, role?, name?} -> AdminUser
-- `DELETE /api/admin/users/:id`
-- `POST /api/admin/users/:id/reset-password` {password}
-- `GET/PATCH /api/admin/settings` {registration_open}
-- `GET /api/admin/invites` -> invites[]; `POST /api/admin/invites` -> {code}; `DELETE /api/admin/invites/:code`
-- `POST /api/admin/accounts/:id/resync` -> reset history and resync
-
-## Cron (worker `scheduled`)
-- One daily tick ("0 4 * * *") runs the backstops and the retention sweep: scheduled sends (normally sent by per-draft Workflow timers on the TIMERS binding), bubble-ups (same — `fireBubbleUp`), `sweepGmailWatches` (renews watches expiring within 48h and wakes stale accounts), `sweepRetention`. Gmail watch renewal itself is a SyncActor alarm; missed Pub/Sub pushes are caught by `GET /api/counts` while the app is open.
-
-## Implementation notes / deviations (backend)
-- `GET /api/me` also returns `google_configured: boolean` (whether Google OAuth secrets are set).
-- `POST /api/accounts/:id/sync` returns `{ok, added, status: 'ok'|'error'|'disconnected', account}`.
-- `GET /api/threads?bucket=` additionally accepts `reply_later`, `set_aside`, `bubbled`, `screener`.
-- `GET /api/files?q=` supports a filename/subject filter.
-- `GET /api/search` echoes `q`. Search also matches thread notes and message subjects/senders.
-- `POST /api/threads/:id/actions` with `action: 'delete'` returns `{ok:true, deleted:true}` (no ThreadDetail). `move` also accepts `bucket: 'screener'`. `reply_later` and `set_aside` are mutually exclusive (turning one on clears the other).
-- `POST /api/threads/bulk` rejects `merge` (use the single-thread action).
-- `POST /api/send` errors: `no_recipients`, `account_disconnected`, `scheduled_send_no_attachments`, `send_failed` (+`message`). Attachments: max 10, sent inline as base64.
-- Auth errors: `invalid_email`, `password_too_short`, `email_taken`, `invite_required`, `invalid_invite`, `invalid_credentials`, `account_disabled`.
-- Google OAuth redirect URI is `${APP_URL}/auth/google/callback` (or `http://localhost:<port>/auth/google/callback` in local dev) — both must be registered in the Google Cloud console.
-- Gmail message fetches use the batch endpoint (100 per subrequest); initial sync ingests up to 600 messages from the last 60 days, 100 per chunk, up to 3 chunks per cron tick.
-- Secrets: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (`wrangler secret put ...`). `SESSION_SECRET` is not required (sessions are random 256-bit ids stored in D1).
-
-## Integration notes (added during assembly)
-- `GET /api/threads?bucket=bubble_up` lists threads with a future `bubble_up_at` (ordered soonest first).
-- Account scoping also accepts `?account=<id>` (used by attachment `<a>`/`<img>` links that cannot send headers).
-- Anonymous `GET /api/me` returns `{ user: null, accounts: [], registration_open, google_configured }` instead of 401 (register page uses it).
-- Pagination is zero-based on every list endpoint.
-
-## Unified scope (added for the unified inbox)
-- `X-Account-Id: all` (or header absent) = **unified scope**: every account-scoped list/count/search/screener/contacts/labels/files/drafts endpoint returns rows across ALL of the user's accounts. A specific id narrows to that account. Header is still validated against the user.
-- Every account-owned object now carries `account_id`: `ThreadSummary`, `ThreadDetail`, `Message`, `Contact`, `Label`, `Draft`, `Attachment`.
-- Per-object routes (`/api/threads/:id`, actions, bulk, contacts/:id, labels/:id, drafts/:id, attachments) resolve the owning account from the object row (must belong to the user), regardless of the header.
-- Creating objects in unified scope: `POST /api/labels`, `POST /api/drafts` accept optional `account_id`; default = the thread's account when a `thread_id` is given, else the user's first account. Labels may be applied to threads of any of the user's accounts.
-- `POST /api/send` accepts `account_id` (the From account). Default = the thread's account for replies, else the user's first account. Response includes `account_id`.
-- `GET /api/counts`, `GET /api/imbox`, `GET /api/feed`, `GET /api/threads`, `GET /api/search`, `GET /api/files`, `GET /api/screener`, `GET /api/contacts` all honor unified scope. Screener entries include `account_id`. Contact rows stay per (account, email), but `GET /api/contacts` and `GET /api/contacts/:id` merge them per person; screening and bundling changes default to every account and take `scope: 'account'` to stay local.
-- `POST /api/accounts/:id/sync` unchanged; `GET /api/me` unchanged.
-
-## Custom domains & mailboxes (added)
-Custom domain mailboxes are `accounts` rows with `provider = 'domain'` (email = `local@domain`), so every mail feature
-(screener, buckets, unified inbox, send) works the same as for Gmail. Inbound arrives through Cloudflare Email Routing
-(catch-all rule → this Worker's `email()` handler). Outbound uses Cloudflare Email Sending (`env.EMAIL` send_email binding,
-if configured) or Resend (`RESEND_API_KEY` secret) — per-domain `sending` field reports which.
-
-Secrets: `CF_API_TOKEN` (optional; Cloudflare API token with Zone:Read + Email Routing Rules:Edit + Email Routing Settings:Edit
-for the zones you want automated). `CF_ACCOUNT_ID` var already present via wrangler (`account_id`) — expose as `CF_ACCOUNT_ID` var.
-Without `CF_API_TOKEN`, domain setup is "manual": the API returns the exact steps/records and the UI shows them.
-
-- `GET  /api/domains` -> Domain[] where Domain = { id, name, zone_id: string|null, status: 'pending'|'active'|'error',
-  routing: 'unconfigured'|'enabled'|'manual', sending: 'cloudflare'|'resend'|'none', catch_all_account_id: string|null,
-  error: string|null, dns: {type,name,content,priority?}[] (records Cloudflare needs, when known), mailboxes: Account[], created_at }
-- `POST /api/domains` { name } -> Domain. With CF_API_TOKEN: finds the zone (must be active, full setup), enables Email Routing,
-  sets the catch-all rule to action `worker` = this Worker name (`WORKER_NAME` var, default `hey-far-hn`), status active.
-  Without token: status 'pending', routing 'manual', returns instructions. Never enables routing on a zone whose MX records are
-  not Cloudflare's without `confirm: true` in the body (the API returns 409 `{error:'mx_in_use', mx:[...]}` first) — the UI must
-  show a warning that this takes over all mail for the domain.
-- `POST /api/domains/:id/verify` -> re-checks routing/catch-all status (with token) and updates status.
-- `DELETE /api/domains/:id` -> removes the domain + its mailboxes (does not disable routing on Cloudflare).
-- `POST /api/domains/:id/mailboxes` { local_part, display_name?, catch_all?: boolean } -> Account (provider 'domain').
-  `catch_all` makes this mailbox receive mail for any unknown address on the domain.
-- `PATCH /api/domains/:id` { catch_all_account_id?: string|null }
-- Mailboxes are deleted via `DELETE /api/accounts/:id` (existing).
-- `Account` gains `provider: 'gmail'|'domain'` and `domain_id: string|null`.
-- Inbound (`email()` handler): parse with postal-mime; look up RCPT TO in accounts (provider domain); else domain catch-all;
-  else `setReject("550 5.1.1 No such mailbox")`. Ingest as a message (same screener/bucket logic; attachments stored in a new
-  `attachment_blobs` table when total ≤ 900KB per attachment, else metadata only with `stored=0`), dedupe on Message-ID.
-- Outbound: `POST /api/send` with a domain mailbox as `account_id`: send via `env.EMAIL.send({from,to,cc,bcc,subject,html,text,
-  headers:{'In-Reply-To','References'}, attachments})` when `env.EMAIL` exists, else Resend REST when `RESEND_API_KEY` set,
-  else 400 `{error:'sending_not_configured'}`. Store the sent message locally (is_from_me=1) with a generated Message-ID.
-- Attachment proxy `/api/messages/:id/attachments/:attId` serves from `attachment_blobs` for domain mailboxes.
-
-## Account reset (added)
-- `POST /api/accounts/:id/reset` -> `{ ok, account, sync_error }`. "Start fresh": deletes everything synced for the account
-  (threads, messages, attachments + blobs, contacts/screener decisions, drafts, labels, sync state) and resets
-  sync state; for Gmail it immediately records the current historyId so only mail arriving from now on is synced. Nothing in
-  Gmail changes. `sync_error` is set when that first sync failed (it is retried by the next sync wake).
-- Connecting a Gmail account no longer imports history: the first sync just records Gmail's historyId ("start from now"), and
-  every sender is screened when their first new mail arrives.
-
-## Power through new
-- `GET /api/power-through` -> `{ items: (ThreadSummary & { latest_message: Message | null })[] }` — everything in the
-  Imbox's "New for you" (bucket `imbox`, not reply_later/set_aside, visible, and either unseen and unbundled or inside an
-  **open** bundle), newest first, capped at 50, each with its latest message body. Honours unified scope.
-- `POST /api/power-through/seen` `{ thread_ids: string[] }` -> `{ ok, count }` — marks those threads seen + read
-  (max 200, ownership-checked) and clears Gmail's UNREAD label per account, best-effort. Used by "Mark all as seen";
-  nothing is marked seen just by scrolling the page.
+## Domains & mailboxes
+- `GET /domains`, `POST /domains { name, confirm?, take_over_catch_all? }`
+- `POST /domains/:id/verify { take_over_catch_all? }` → domain + `notice` when the catch-all points elsewhere
+- `PATCH /domains/:id { catch_all_account_id|null }`, `DELETE /domains/:id`
+- `POST /domains/:id/mailboxes { local_part, display_name?, catch_all? }` → `{ mailbox, warning }`
+- `PATCH /mailboxes/:id { display_name?, signature? }`, `DELETE /mailboxes/:id`
 
 ## Push
-- Web Push (PWA): `GET /api/push/vapid-public-key`, `GET/POST/DELETE /api/push/subscriptions` (VAPID endpoint + keys). Client registers `/sw.js` and toggles from Settings → Preferences. Payload is aes128gcm (works with iOS Home Screen PWAs). New Imbox / Reply Later / Screener mail triggers Web Push (cooldown via `push_notify_log`); badge count is unseen Imbox + Screener.
+- `GET /push/vapid-public-key`, `GET/POST /push/subscriptions`, `DELETE /push/subscriptions`

@@ -1,15 +1,15 @@
-# Google OAuth client for connecting Gmail (Google Cloud → APIs & Services → Credentials → OAuth client ID, Web application).
-# Leave empty at deploy time if you like — you can add both later under Workers → Settings → Variables and Secrets.
-GOOGLE_CLIENT_ID=
-GOOGLE_CLIENT_SECRET=
+# Cloudflare API token used to configure Email Routing on your zones automatically.
+# Needs Zone → Email Routing → Edit. Leave empty to configure routing by hand.
+# CF_API_TOKEN=
 
-# Phase 2 — Gmail Pub/Sub push (optional until configured)
-# PUBSUB_VERIFICATION_TOKEN=long-random-string
-# GMAIL_PUBSUB_TOPIC=projects/YOUR_PROJECT/topics/heyflare-mail
+# Session cookie signing secret (any random string).
+# SESSION_SECRET=
 
-# Phase 4 — Web Push (PWA: desktop, Android, iOS Home Screen)
-# Generate with: node scripts/gen-vapid.mjs
-# Public = base64url uncompressed P-256; private = JWK `d` (not PKCS8).
+# Web Push (PWA: desktop, Android, iOS Home Screen).
+# Generate with: npm run vapid
 # VAPID_PUBLIC_KEY=
 # VAPID_PRIVATE_KEY=
 # VAPID_SUBJECT=mailto:you@example.com
+
+# Fallback for sending when the account doesn't have Cloudflare Email Sending enabled.
+# RESEND_API_KEY=

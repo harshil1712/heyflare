@@ -1,322 +1,136 @@
 import { Hono } from "hono";
-import { scheduleTimer } from "../timers";
-import { wakeSyncActor } from "../sync-actor";
 import type { AppEnv, Env } from "../env";
 import type { AttachmentRow, MessageRow, ThreadRow } from "../db";
-import { applyBundleFlag } from "./screener";
-import { now, chunk, placeholders, safeJson, runBatch, threadsWithLabels, toThreadSummary, toMessage, getLabelsForThreads, toAttachment, inClause, accountForThread, accountsById, attachAvatars, avatarMap, loadBundles } from "../db";
-import type { ContactRow, AccountRow } from "../db";
-import { gmailFetch, gmailJson, gmailPost } from "../google";
-import { b64urlDecodeBytes } from "../mime";
-import type { Address, Bucket, ThreadDetail, ImboxResponse } from "@shared/types";
+import { now, inClause, senderStatuses, toThreadSummary, toMessage } from "../db";
+import { deleteThreadsCascade } from "../blobs";
+import type { Counts, SearchResult, SenderStatus, ThreadDetail } from "@shared/types";
 import { searchThreads } from "../fts";
-import { getCounts } from "../counts";
 
 const mail = new Hono<AppEnv>();
 
-/** Plain deps for thread load/actions — callable from HTTP routes, tools, or agents (no Hono context). */
-export type MailOps = {
-  env: Env;
-  userId: string;
-  /** All of the user's account ids (label ownership checks). */
-  accountIds: string[];
-  waitUntil?: (p: Promise<unknown>) => void;
-};
-
-function schedule(ops: MailOps, p: Promise<unknown>) {
-  (ops.waitUntil ?? ((x) => { void x; }))(p);
-}
-
-function mailOpsFromHono(c: any): MailOps {
-  return {
-    env: c.env,
-    userId: c.get("user").id,
-    accountIds: c.get("allAccountIds") ?? [],
-    waitUntil: (p) => c.executionCtx.waitUntil(p),
-  };
-}
-
-const VISIBLE = `t.merged_into IS NULL AND (t.bubble_up_at IS NULL OR t.bubble_up_at <= ?)`;
 const PAGE = 50;
 
-/** `t.account_id IN (...)` for the accounts in scope (one account, or all of the user's in unified scope). */
+/** `t.account_id IN (...)` for the mailboxes in scope. */
 function scope(c: any, alias = "t"): { sql: string; params: string[] } {
   const ids: string[] = c.get("accountIds") ?? [];
   const inc = inClause(ids);
   return { sql: `${alias}.account_id IN ${inc.sql}`, params: inc.params };
 }
 
+/** Every domain mailbox the user owns (unscoped — ownership checks). */
+function owned(c: any): { sql: string; params: string[] } {
+  return inClause(c.get("allAccountIds") ?? []);
+}
+
 // ---------- Counts ----------
-// Maintained by triggers (migrations 0023/0024): two O(#accounts) counter reads instead of six
-// COUNT(...) statements that scan growing thread/bundle ranges.
 mail.get("/counts", async (c) => {
   const db = c.env.DB;
-  // Missed-push catch-up: while the app is open it polls /counts every 2 min, so stale accounts get
-  // woken here instead of by a cron. waitUntil: never delays or fails the response.
-  c.executionCtx.waitUntil(
-    (async () => {
-      try {
-        const stale = await db
-          .prepare(
-            `SELECT id FROM accounts WHERE user_id = ? AND provider = 'gmail' AND refresh_token IS NOT NULL
-             AND sync_status = 'idle' AND initial_sync_done = 1 AND COALESCE(last_synced_at, 0) < ? LIMIT 5`
-          )
-          .bind(c.get("user").id, now() - 15 * 60_000)
-          .all<{ id: string }>();
-        for (const row of stale.results) await wakeSyncActor(c.env, row.id, "app-open");
-      } catch (e) {
-        console.error("counts stale wake failed", e);
-      }
-    })()
-  );
-  const counts = await getCounts(db, c.get("accountIds") ?? []);
+  const sc = scope(c);
+  const rows = await db
+    .prepare(
+      `SELECT t.account_id, t.bucket, COUNT(*) AS n FROM threads t
+       WHERE ${sc.sql} AND t.merged_into IS NULL AND t.unread = 1 AND t.is_sent_only = 0 AND t.bucket IN ('inbox', 'spam')
+       GROUP BY t.account_id, t.bucket`
+    )
+    .bind(...sc.params)
+    .all<{ account_id: string; bucket: string; n: number }>();
+  const dsc = scope(c, "d");
+  const drafts = await db
+    .prepare(`SELECT d.status, COUNT(*) AS n FROM drafts d WHERE ${dsc.sql} AND d.status IN ('draft', 'scheduled', 'sending', 'failed') GROUP BY d.status`)
+    .bind(...dsc.params)
+    .all<{ status: string; n: number }>();
+  const counts: Counts = { inbox: 0, spam: 0, drafts: 0, scheduled: 0, by_mailbox: {} };
+  for (const r of rows.results) {
+    if (r.bucket === "inbox") {
+      counts.inbox += r.n;
+      counts.by_mailbox[r.account_id] = (counts.by_mailbox[r.account_id] ?? 0) + r.n;
+    } else if (r.bucket === "spam") {
+      counts.spam += r.n;
+    }
+  }
+  for (const d of drafts.results) {
+    if (d.status === "scheduled" || d.status === "sending") counts.scheduled += d.n;
+    else counts.drafts += d.n; // 'failed' counts as a draft: it still needs attention
+  }
   return c.json(counts);
 });
 
-// ---------- Imbox ----------
-mail.get("/imbox", async (c) => {
-  const db = c.env.DB;
-  const t = now();
-  const sc = scope(c);
-  const base = `SELECT t.* FROM threads t WHERE ${sc.sql} AND ${VISIBLE}`;
-  const [fresh, seen, rl, sa, scr, senders] = await Promise.all([
-    db.prepare(`${base} AND t.bucket = 'imbox' AND t.bundle_id IS NULL AND t.seen = 0 AND t.reply_later = 0 AND t.set_aside = 0 ORDER BY t.last_message_at DESC LIMIT 200`).bind(...sc.params, t).all<ThreadRow>(),
-    db.prepare(`${base} AND t.bucket = 'imbox' AND t.bundle_id IS NULL AND t.seen = 1 AND t.reply_later = 0 AND t.set_aside = 0 ORDER BY t.last_message_at DESC LIMIT 200`).bind(...sc.params, t).all<ThreadRow>(),
-    db.prepare(`${base} AND t.reply_later = 1 AND t.bucket <> 'trash' ORDER BY t.reply_later_at DESC LIMIT 100`).bind(...sc.params, t).all<ThreadRow>(),
-    db.prepare(`${base} AND t.set_aside = 1 AND t.bucket <> 'trash' ORDER BY t.set_aside_at DESC LIMIT 100`).bind(...sc.params, t).all<ThreadRow>(),
-    db.prepare(`SELECT COUNT(DISTINCT t.account_id || '|' || t.last_from_email) AS n FROM threads t WHERE ${sc.sql} AND t.bucket = 'screener' AND ${VISIBLE}`).bind(...sc.params, t).first<{ n: number }>(),
-    db
-      .prepare(
-        `SELECT t.account_id, t.last_from_email AS email, MAX(t.last_from_name) AS name, COUNT(*) AS thread_count, MAX(t.last_message_at) AS latest
-         FROM threads t WHERE ${sc.sql} AND t.bucket = 'screener' AND ${VISIBLE}
-         GROUP BY t.account_id, t.last_from_email ORDER BY latest DESC LIMIT 8`
-      )
-      .bind(...sc.params, t)
-      .all<{ account_id: string; email: string; name: string; thread_count: number }>(),
-  ]);
-  const all = [...fresh.results, ...seen.results, ...rl.results, ...sa.results];
-  const labels = await getLabelsForThreads(
-    db,
-    all.map((r) => r.id)
-  );
-  const map = (rows: ThreadRow[]) => rows.map((r) => toThreadSummary(r, labels.get(r.id) ?? []));
-  const senderPairs = senders.results.map((r) => ({ account_id: r.account_id, email: r.email }));
-  const [newT, seenT, rlT, saT, senderAvatars] = await Promise.all([
-    attachAvatars(db, map(fresh.results)),
-    attachAvatars(db, map(seen.results)),
-    attachAvatars(db, map(rl.results)),
-    attachAvatars(db, map(sa.results)),
-    avatarMap(db, senderPairs),
-  ]);
-  const bundles = await loadBundles(db, c.get("accountIds"), "imbox", t);
-  const out: ImboxResponse = {
-    new_threads: newT,
-    seen_threads: seenT,
-    bundles,
-    reply_later: rlT,
-    set_aside: saT,
-    screener_count: scr?.n ?? 0,
-    screener_senders: senders.results.map((r) => ({
-      account_id: r.account_id,
-      email: r.email,
-      name: r.name ?? "",
-      thread_count: r.thread_count,
-      avatar_url: senderAvatars.get(`${r.account_id}|${(r.email ?? "").toLowerCase()}`) ?? "",
-    })),
-  };
-  return c.json(out);
-});
-
 // ---------- Thread lists ----------
+function encodeCursor(lastMessageAt: number, id: string): string {
+  return btoa(`${lastMessageAt}:${id}`);
+}
+function decodeCursor(s: string | undefined): { at: number; id: string } | null {
+  if (!s) return null;
+  try {
+    const [at, id] = atob(s).split(":", 2);
+    const n = Number(at);
+    return Number.isFinite(n) && id ? { at: n, id } : null;
+  } catch {
+    return null;
+  }
+}
+
+const FOLDERS = new Set(["inbox", "archive", "spam", "trash", "sent"]);
+
 mail.get("/threads", async (c) => {
   const db = c.env.DB;
-  const t = now();
   const sc = scope(c);
-  const bucket = c.req.query("bucket") ?? "everything";
-  const page = Math.max(0, parseInt(c.req.query("page") ?? "0", 10) || 0);
-  const label = c.req.query("label");
-  const q = (c.req.query("q") ?? "").trim();
-  const where: string[] = [sc.sql, bucket === "bubble_up" ? `t.merged_into IS NULL AND t.bubble_up_at IS NOT NULL AND t.bubble_up_at > ?` : VISIBLE];
-  const params: unknown[] = [...sc.params, t];
-  switch (bucket) {
-    case "bubble_up":
-      where.push(`t.bucket <> 'trash'`);
-      break;
-    case "imbox":
-    case "feed":
-    case "paper_trail":
-    case "screened_out":
-    case "trash":
-    case "screener":
-      where.push(`t.bucket = ?`);
-      params.push(bucket);
-      break;
-    case "sent":
-      where.push(`t.bucket <> 'trash' AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.is_from_me = 1)`);
-      break;
-    case "reply_later":
-      where.push(`t.reply_later = 1 AND t.bucket <> 'trash'`);
-      break;
-    case "set_aside":
-      where.push(`t.set_aside = 1 AND t.bucket <> 'trash'`);
-      break;
-    case "bubbled":
-      where.push(`t.bubbled = 1 AND t.bucket <> 'trash'`);
-      break;
-    case "everything":
-    default:
-      where.push(`t.bucket <> 'trash' AND t.bucket <> 'screened_out'`);
+  if (!(c.get("accountIds") ?? []).length) return c.json({ important: [], threads: [], next_cursor: null });
+  const folder = c.req.query("folder") ?? "inbox";
+  if (!FOLDERS.has(folder)) return c.json({ error: "invalid_folder" }, 400);
+  const label = c.req.query("label") ?? null;
+  const unread = c.req.query("unread") === "1";
+  const cursor = decodeCursor(c.req.query("cursor"));
+
+  // Label ids are owner-wide, but the id still has to be one of the user's.
+  if (label) {
+    const ok = await db.prepare(`SELECT id FROM labels WHERE id = ? AND user_id = ?`).bind(label, c.get("user").id).first();
+    if (!ok) return c.json({ error: "not_found" }, 404);
+  }
+
+  const where: string[] = [sc.sql, `t.merged_into IS NULL`];
+  const params: unknown[] = [...sc.params];
+  if (folder === "sent") {
+    where.push(`t.bucket <> 'trash' AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.is_from_me = 1)`);
+  } else {
+    where.push(`t.bucket = ?`, `t.is_sent_only = 0`);
+    params.push(folder);
+    // Unlabeled inbox keeps important threads out of `threads` on every page — they pin separately.
+    if (folder === "inbox" && !label) where.push(`t.important = 0`);
   }
   if (label) {
-    where.push(`EXISTS (SELECT 1 FROM thread_labels tl WHERE tl.thread_id = t.id AND tl.label_id = ?)`);
+    where.push(`t.label_id = ?`);
     params.push(label);
   }
-  if (q) {
-    const like = `%${q}%`;
-    where.push(`(t.subject LIKE ? OR t.custom_subject LIKE ? OR t.snippet LIKE ? OR t.participants_json LIKE ?)`);
-    params.push(like, like, like, like);
+  if (unread) where.push(`t.unread = 1`);
+  if (cursor) {
+    where.push(`(t.last_message_at < ? OR (t.last_message_at = ? AND t.id < ?))`);
+    params.push(cursor.at, cursor.at, cursor.id);
   }
-  const order = bucket === "reply_later" ? "t.reply_later_at DESC" : bucket === "set_aside" ? "t.set_aside_at DESC" : bucket === "bubble_up" ? "t.bubble_up_at ASC" : "t.last_message_at DESC";
-  const bundlesApply = bucket === "paper_trail" && !q && !label;
-  if (bundlesApply) where.push(`t.bundle_id IS NULL`);
+
   const rows = await db
-    .prepare(`SELECT t.* FROM threads t WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT ? OFFSET ?`)
-    .bind(...params, PAGE + 1, page * PAGE)
+    .prepare(`SELECT t.* FROM threads t WHERE ${where.join(" AND ")} ORDER BY t.last_message_at DESC, t.id DESC LIMIT ?`)
+    .bind(...params, PAGE + 1)
     .all<ThreadRow>();
   const hasMore = rows.results.length > PAGE;
-  const threads = await threadsWithLabels(db, rows.results.slice(0, PAGE));
-  if (bundlesApply && page === 0) {
-    const bundles = await loadBundles(db, c.get("accountIds"), "paper_trail", t);
-    return c.json({ threads, bundles, next_page: hasMore ? page + 1 : null });
-  }
-  return c.json({ threads, next_page: hasMore ? page + 1 : null });
-});
+  const page = rows.results.slice(0, PAGE);
+  const next = hasMore && page.length ? encodeCursor(page[page.length - 1].last_message_at, page[page.length - 1].id) : null;
 
-// ---------- Feed (with latest message) ----------
-mail.get("/feed", async (c) => {
-  const db = c.env.DB;
-  const t = now();
-  const sc = scope(c);
-  const page = Math.max(0, parseInt(c.req.query("page") ?? "0", 10) || 0);
-  const FEED_PAGE = 30;
-  // The Feed shows what you haven't marked done yet (seen = 0) by default; ?show=all includes everything.
-  const showAll = c.req.query("show") === "all";
-  const rows = await db
-    .prepare(`SELECT t.* FROM threads t WHERE ${sc.sql} AND t.bucket = 'feed' AND ${VISIBLE}${showAll ? "" : " AND t.seen = 0"} ORDER BY t.last_message_at DESC LIMIT ? OFFSET ?`)
-    .bind(...sc.params, t, FEED_PAGE + 1, page * FEED_PAGE)
-    .all<ThreadRow>();
-  const hasMore = rows.results.length > FEED_PAGE;
-  const list = rows.results.slice(0, FEED_PAGE);
-  const summaries = await threadsWithLabels(db, list);
-  const latest = new Map<string, MessageRow>();
-  for (const ids of chunk(list.map((r) => r.id), 90)) {
-    const ms = await db
-      .prepare(
-        `SELECT m.* FROM messages m WHERE m.thread_id IN (${placeholders(ids.length)}) AND m.date = (SELECT MAX(date) FROM messages x WHERE x.thread_id = m.thread_id)`
-      )
-      .bind(...ids)
-      .all<MessageRow>();
-    for (const m of ms.results) latest.set(m.thread_id, m);
+  // Important threads pin to the top of the first inbox page — but only in the unlabeled inbox view.
+  let important: ThreadRow[] = [];
+  if (folder === "inbox" && !label && !cursor) {
+    const imp = await db
+      .prepare(`SELECT t.* FROM threads t WHERE ${sc.sql} AND t.merged_into IS NULL AND t.bucket = 'inbox' AND t.is_sent_only = 0 AND t.important = 1${unread ? " AND t.unread = 1" : ""} ORDER BY t.last_message_at DESC, t.id DESC LIMIT 200`)
+      .bind(...sc.params)
+      .all<ThreadRow>();
+    important = imp.results;
   }
-  const threads = summaries.map((s) => {
-    const m = latest.has(s.id) ? toMessage(latest.get(s.id)!) : null;
-    if (m && m.from.email.toLowerCase() === s.last_from.email.toLowerCase() && s.last_from.avatar_url) m.from.avatar_url = s.last_from.avatar_url;
-    return { ...s, latest_message: m };
+
+  return c.json({
+    important: important.map(toThreadSummary),
+    threads: page.map(toThreadSummary),
+    next_cursor: next,
   });
-  return c.json({ threads, next_page: hasMore ? page + 1 : null });
-});
-
-// ---------- Power through new ----------
-/**
- * Everything sitting in the Imbox's "New for you", each with its latest message body, so the whole
- * queue can be triaged on one page (HEY's "Power Through New"). Threads inside an open bundle are
- * stacked inline — powering through is about the mail, not the grouping.
- */
-mail.get("/power-through", async (c) => {
-  const db = c.env.DB;
-  const t = now();
-  const sc = scope(c);
-  const CAP = 50;
-  const rows = await db
-    .prepare(
-      `SELECT t.* FROM threads t
-       LEFT JOIN bundles b ON b.id = t.bundle_id
-       WHERE ${sc.sql} AND t.bucket = 'imbox' AND t.reply_later = 0 AND t.set_aside = 0 AND ${VISIBLE}
-         AND (t.bundle_id IS NULL AND t.seen = 0 OR b.status = 'open')
-       ORDER BY t.last_message_at DESC LIMIT ?`
-    )
-    .bind(...sc.params, t, CAP)
-    .all<ThreadRow>();
-  const list = rows.results;
-  const summaries = await threadsWithLabels(db, list);
-  const latest = new Map<string, MessageRow>();
-  for (const ids of chunk(list.map((r) => r.id), 90)) {
-    const ms = await db
-      .prepare(
-        `SELECT m.* FROM messages m WHERE m.thread_id IN (${placeholders(ids.length)}) AND m.date = (SELECT MAX(date) FROM messages x WHERE x.thread_id = m.thread_id)`
-      )
-      .bind(...ids)
-      .all<MessageRow>();
-    for (const m of ms.results) latest.set(m.thread_id, m);
-  }
-  const items = summaries.map((s) => {
-    const m = latest.has(s.id) ? toMessage(latest.get(s.id)!) : null;
-    if (m && m.from.email.toLowerCase() === s.last_from.email.toLowerCase() && s.last_from.avatar_url) m.from.avatar_url = s.last_from.avatar_url;
-    return { ...s, latest_message: m };
-  });
-  return c.json({ items });
-});
-
-/** "Mark all as seen" at the bottom of the power-through page. */
-mail.post("/power-through/seen", async (c) => {
-  const db = c.env.DB;
-  const t = now();
-  const body = await c.req.json<{ thread_ids?: string[] }>().catch(() => ({}) as { thread_ids?: string[] });
-  const ids = (body.thread_ids ?? []).slice(0, 200);
-  if (!ids.length) return c.json({ error: "no_threads" }, 400);
-  const owned = inClause(c.get("allAccountIds") ?? []);
-  const mine = await db
-    .prepare(`SELECT id, account_id FROM threads WHERE id IN (${placeholders(ids.length)}) AND account_id IN ${owned.sql}`)
-    .bind(...ids, ...owned.params)
-    .all<{ id: string; account_id: string }>();
-  if (!mine.results.length) return c.json({ ok: true, count: 0 });
-  const mineIds = mine.results.map((r) => r.id);
-
-  // Gmail's own read state, per account, before we clear ours.
-  const unread = await db
-    .prepare(`SELECT account_id, gmail_message_id FROM messages WHERE thread_id IN (${placeholders(mineIds.length)}) AND unread = 1 AND gmail_message_id <> ''`)
-    .bind(...mineIds)
-    .all<{ account_id: string; gmail_message_id: string }>();
-
-  await runBatch(db, [
-    ...mineIds.map((id) => db.prepare(`UPDATE threads SET seen = 1, unread = 0, bubbled = 0, updated_at = ? WHERE id = ?`).bind(t, id)),
-    ...mineIds.map((id) => db.prepare(`UPDATE messages SET unread = 0 WHERE thread_id = ?`).bind(id)),
-  ]);
-
-  // A bundle whose whole batch is now seen is finished: close it, so the queue really does empty.
-  await db
-    .prepare(
-      `UPDATE bundles SET status = 'seen', seen_at = ?
-       WHERE status = 'open'
-         AND EXISTS (SELECT 1 FROM threads t WHERE t.bundle_id = bundles.id AND t.id IN (${placeholders(mineIds.length)}))
-         AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.bundle_id = bundles.id AND t.seen = 0)`
-    )
-    .bind(t, ...mineIds)
-    .run();
-
-  if (unread.results.length) {
-    const byAccount = new Map<string, string[]>();
-    for (const r of unread.results) byAccount.set(r.account_id, [...(byAccount.get(r.account_id) ?? []), r.gmail_message_id]);
-    const accounts = await accountsById(db, c.get("user").id, [...byAccount.keys()]);
-    for (const [accId, gmailIds] of byAccount) {
-      const acc = accounts.get(accId);
-      if (!acc || acc.provider !== "gmail") continue;
-      for (const part of chunk(gmailIds, 900)) {
-        c.executionCtx.waitUntil(gmailPost(c.env, acc, `messages/batchModify`, { ids: part, removeLabelIds: ["UNREAD"] }).catch(() => {}));
-      }
-    }
-  }
-  return c.json({ ok: true, count: mineIds.length });
 });
 
 // ---------- Search ----------
@@ -325,339 +139,233 @@ mail.get("/search", async (c) => {
   const ids = c.get("accountIds") ?? [];
   const q = (c.req.query("q") ?? "").trim();
   const page = Math.max(0, parseInt(c.req.query("page") ?? "0", 10) || 0);
-  if (!q) return c.json({ threads: [], next_page: null });
+  if (!q || !ids.length) return c.json({ threads: [], next: null });
   const { hits, mode } = await searchThreads(db, ids, q, { limit: PAGE + 1, offset: page * PAGE });
   const hasMore = hits.length > PAGE;
-  const threads = await threadsWithLabels(
-    db,
-    hits.slice(0, PAGE).map((h) => h.thread)
-  );
-  return c.json({
-    threads,
-    next_page: hasMore ? page + 1 : null,
+  const out: SearchResult = {
+    threads: hits.slice(0, PAGE).map((h) => toThreadSummary(h.thread)),
+    next: hasMore ? page + 1 : null,
     q,
     mode,
     highlights: hits.slice(0, PAGE).map((h) => ({ thread_id: h.thread.id, snippet: h.highlight ?? null })),
-  });
+  };
+  return c.json(out);
 });
 
 // ---------- Thread detail ----------
-/** A thread row the user owns (through any of their accounts), regardless of the requested scope. */
+/** A thread row the user owns through a domain mailbox. */
 async function ownedThread(db: D1Database, userId: string, id: string): Promise<ThreadRow | null> {
-  return (await db.prepare(`SELECT t.* FROM threads t JOIN accounts a ON a.id = t.account_id WHERE t.id = ? AND a.user_id = ?`).bind(id, userId).first<ThreadRow>()) ?? null;
+  return (
+    (await db
+      .prepare(`SELECT t.* FROM threads t JOIN accounts a ON a.id = t.account_id WHERE t.id = ? AND a.user_id = ? AND a.provider = 'domain'`)
+      .bind(id, userId)
+      .first<ThreadRow>()) ?? null
+  );
 }
 
 export async function loadThreadDetail(db: D1Database, userId: string, id: string): Promise<ThreadDetail | null> {
   const row = await ownedThread(db, userId, id);
   if (!row) return null;
   const accId = row.account_id;
-  const merged = await db.prepare(`SELECT id, subject, custom_subject FROM threads WHERE merged_into = ? AND account_id = ?`).bind(row.id, accId).all<{ id: string; subject: string; custom_subject: string | null }>();
-  const threadIds = [row.id, ...merged.results.map((m) => m.id)];
-  const msgs = await db
-    .prepare(`SELECT * FROM messages WHERE thread_id IN (${placeholders(threadIds.length)}) AND account_id = ? ORDER BY date ASC`)
-    .bind(...threadIds, accId)
-    .all<MessageRow>();
-  const atts = await db
-    .prepare(`SELECT * FROM attachments WHERE thread_id IN (${placeholders(threadIds.length)}) AND account_id = ? ORDER BY created_at ASC`)
-    .bind(...threadIds, accId)
-    .all<AttachmentRow>();
+  const msgs = await db.prepare(`SELECT * FROM messages WHERE thread_id = ? AND account_id = ? ORDER BY date ASC`).bind(row.id, accId).all<MessageRow>();
+  const atts = await db.prepare(`SELECT * FROM attachments WHERE thread_id = ? AND account_id = ? ORDER BY created_at ASC`).bind(row.id, accId).all<AttachmentRow>();
   const attsByMsg = new Map<string, AttachmentRow[]>();
   for (const a of atts.results) {
     const arr = attsByMsg.get(a.message_id) ?? [];
     arr.push(a);
     attsByMsg.set(a.message_id, arr);
   }
-  const labels = await getLabelsForThreads(db, [row.id]);
-  const [summary] = await attachAvatars(db, [toThreadSummary(row, labels.get(row.id) ?? [])]);
-  const messages = msgs.results.map((m) => toMessage(m, attsByMsg.get(m.id) ?? []));
-  const msgAvatars = await avatarMap(
-    db,
-    messages.map((m) => ({ account_id: m.account_id, email: m.from.email }))
-  );
-  for (const m of messages) {
-    const u = msgAvatars.get(`${m.account_id}|${m.from.email.toLowerCase()}`);
-    if (u) m.from.avatar_url = u;
-  }
-  const detail: ThreadDetail = {
-    ...summary,
-    messages,
-    merged_threads: merged.results.map((m) => ({ id: m.id, subject: m.custom_subject ?? m.subject })),
-    sender_bundled: !!(await db.prepare(`SELECT bundled FROM contacts WHERE account_id = ? AND email = ?`).bind(row.account_id, row.last_from_email.toLowerCase()).first<{ bundled: number }>())?.bundled,
+  const email = row.last_from_email?.toLowerCase();
+  const statuses = email ? await senderStatuses(db, userId, [email]) : new Map();
+  const sender = email ? { email, status: statuses.get(email) ?? ("pending" as const) } : null;
+  return {
+    ...toThreadSummary(row),
+    messages: msgs.results.map((m) => toMessage(m, attsByMsg.get(m.id) ?? [])),
+    sender,
+    spam_score: row.spam_score ?? null,
   };
-  return detail;
 }
 
 mail.get("/threads/:id", async (c) => {
   const db = c.env.DB;
   const id = c.req.param("id");
-  const peek = c.req.query("peek") === "1";
   const detail = await loadThreadDetail(db, c.get("user").id, id);
   if (!detail) return c.json({ error: "not_found" }, 404);
-  if (!peek && (detail.unread || !detail.seen)) {
-    const unreadGmailIds = await db
-      .prepare(`SELECT gmail_message_id FROM messages WHERE thread_id = ? AND account_id = ? AND unread = 1`)
-      .bind(id, detail.account_id)
-      .all<{ gmail_message_id: string }>();
+  if (c.req.query("peek") !== "1" && detail.unread) {
     await db.batch([
-      db.prepare(`UPDATE threads SET seen = 1, unread = 0, bubbled = 0, updated_at = ? WHERE id = ?`).bind(now(), id),
+      db.prepare(`UPDATE threads SET unread = 0, updated_at = ? WHERE id = ?`).bind(now(), id),
       db.prepare(`UPDATE messages SET unread = 0 WHERE thread_id = ?`).bind(id),
     ]);
-    detail.seen = true;
     detail.unread = false;
-    detail.bubbled = false;
     for (const m of detail.messages) m.unread = false;
-    if (unreadGmailIds.results.length) {
-      const acc = await accountForThread(db, c.get("user").id, id);
-      if (acc) {
-        c.executionCtx.waitUntil(
-          gmailPost(c.env, acc, `messages/batchModify`, { ids: unreadGmailIds.results.map((r) => r.gmail_message_id), removeLabelIds: ["UNREAD"] }).catch(() => {})
-        );
-      }
-    }
   }
   return c.json(detail);
 });
 
 // ---------- Actions ----------
-export type ActionBody = {
-  action: string;
+type ActionBody = {
+  ids?: string[];
+  action?: string;
+  folder?: string;
+  label_id?: string | null;
   on?: boolean;
-  at?: number | null;
-  bucket?: Bucket;
-  subject?: string | null;
-  note?: string;
-  thread_ids?: string[];
-  add?: string[];
-  remove?: string[];
 };
 
-export async function applyAction(ops: MailOps, threadId: string, body: ActionBody, accountCache?: Map<string, AccountRow>): Promise<{ ok: true } | { error: string; status: number }> {
-  const db = ops.env.DB;
-  const t = now();
-  const row = await ownedThread(db, ops.userId, threadId);
-  if (!row) return { error: "not_found", status: 404 };
-  const accId = row.account_id;
-  const ownedIn = inClause(ops.accountIds);
-  // Gmail calls use the thread's own account tokens, never the header account.
-  const gmailAccount = async (): Promise<AccountRow | null> => {
-    if (accountCache?.has(accId)) return accountCache.get(accId)!;
-    const a = await accountForThread(db, ops.userId, threadId);
-    if (a && accountCache) accountCache.set(accId, a);
-    return a;
-  };
-  const upd = (sql: string, ...params: unknown[]) => db.prepare(`UPDATE threads SET ${sql}, updated_at = ? WHERE id = ? AND account_id = ?`).bind(...params, t, threadId, accId).run();
-
-  switch (body.action) {
-    case "bundle": {
-      const email = row.last_from_email.toLowerCase();
-      let contact = await db.prepare(`SELECT * FROM contacts WHERE account_id = ? AND email = ?`).bind(accId, email).first<ContactRow>();
-      if (!contact) {
-        const status = row.bucket === "paper_trail" || row.bucket === "imbox" ? row.bucket : "imbox";
-        contact = {
-          id: crypto.randomUUID(), account_id: accId, email, name: row.last_from_name ?? "", screen_status: status, screened_at: t,
-          first_seen_at: t, last_seen_at: t, message_count: 0, notes: "", avatar_url: "", bundled: 0,
-        };
-      }
-      await applyBundleFlag(db, accId, contact, body.on !== false);
-      return { ok: true };
-    }
-    case "mark_unread":
-      await upd(`unread = 1, seen = 0`);
-      return { ok: true };
-    case "mark_read":
-      await upd(`unread = 0, seen = 1`);
-      await db.prepare(`UPDATE messages SET unread = 0 WHERE thread_id = ?`).bind(threadId).run();
-      return { ok: true };
-    case "seen":
-      await upd(`seen = 1, unread = 0, bubbled = 0`);
-      await db.prepare(`UPDATE messages SET unread = 0 WHERE thread_id = ?`).bind(threadId).run();
-      return { ok: true };
-    case "reply_later": {
-      const on = body.on !== false;
-      await upd(`reply_later = ?, reply_later_at = ?, set_aside = CASE WHEN ? THEN 0 ELSE set_aside END`, on ? 1 : 0, on ? t : null, on ? 1 : 0);
-      return { ok: true };
-    }
-    case "set_aside": {
-      const on = body.on !== false;
-      await upd(`set_aside = ?, set_aside_at = ?, reply_later = CASE WHEN ? THEN 0 ELSE reply_later END`, on ? 1 : 0, on ? t : null, on ? 1 : 0);
-      return { ok: true };
-    }
-    case "bubble_up": {
-      const at = body.at == null ? null : Number(body.at);
-      if (at != null && (!Number.isFinite(at) || at <= t)) return { error: "invalid_time", status: 400 };
-      await upd(`bubble_up_at = ?, bubbled = 0`, at);
-      if (at != null) await scheduleTimer(ops.env, { kind: "bubble_up", threadId, at });
-      return { ok: true };
-    }
-    case "move": {
-      const b = body.bucket;
-      if (!b || !["imbox", "feed", "paper_trail", "trash", "screened_out", "screener"].includes(b)) return { error: "invalid_bucket", status: 400 };
-      await upd(`bucket = ?, reply_later = CASE WHEN ? = 'trash' THEN 0 ELSE reply_later END, set_aside = CASE WHEN ? = 'trash' THEN 0 ELSE set_aside END`, b, b, b);
-      if (b === "trash" || row.bucket === "trash") {
-        const acc = await gmailAccount();
-        if (acc) schedule(ops, gmailPost(ops.env, acc, `threads/${row.gmail_thread_id}/${b === "trash" ? "trash" : "untrash"}`, {}).catch(() => {}));
-      }
-      return { ok: true };
-    }
-    case "rename": {
-      const s = body.subject == null || body.subject.trim() === "" ? null : body.subject.trim().slice(0, 500);
-      await upd(`custom_subject = ?`, s);
-      return { ok: true };
-    }
-    case "note":
-      await upd(`note = ?`, (body.note ?? "").slice(0, 10_000));
-      return { ok: true };
-    case "merge": {
-      const ids = (body.thread_ids ?? []).filter((x) => x && x !== threadId);
-      if (!ids.length) return { error: "no_threads", status: 400 };
-      // Merging only within the same Gmail account (messages/attachments are keyed by account).
-      const others = await db
-        .prepare(`SELECT * FROM threads WHERE account_id = ? AND id IN (${placeholders(ids.length)}) AND merged_into IS NULL`)
-        .bind(accId, ...ids)
-        .all<ThreadRow>();
-      if (!others.results.length) return { error: "not_found", status: 404 };
-      let participants = safeJson<Address[]>(row.participants_json, []);
-      let count = row.message_count;
-      let last = row.last_message_at;
-      let first = row.first_message_at;
-      const stmts: D1PreparedStatement[] = [];
-      for (const o of others.results) {
-        count += o.message_count;
-        last = Math.max(last, o.last_message_at);
-        first = Math.min(first, o.first_message_at);
-        const map = new Map(participants.map((p) => [p.email, p]));
-        for (const p of safeJson<Address[]>(o.participants_json, [])) if (!map.has(p.email)) map.set(p.email, p);
-        participants = [...map.values()];
-        stmts.push(db.prepare(`UPDATE threads SET merged_into = ?, reply_later = 0, set_aside = 0, updated_at = ? WHERE id = ?`).bind(threadId, t, o.id));
-        // Also re-point threads that were merged into the other thread.
-        stmts.push(db.prepare(`UPDATE threads SET merged_into = ? WHERE merged_into = ?`).bind(threadId, o.id));
-      }
-      stmts.push(
-        db
-          .prepare(`UPDATE threads SET message_count = ?, last_message_at = ?, first_message_at = ?, participants_json = ?, has_attachments = has_attachments OR ?, updated_at = ? WHERE id = ?`)
-          .bind(count, last, first, JSON.stringify(participants), others.results.some((o) => o.has_attachments) ? 1 : 0, t, threadId)
-      );
-      await runBatch(db, stmts, 40);
-      return { ok: true };
-    }
-    case "labels": {
-      const stmts: D1PreparedStatement[] = [];
-      for (const l of body.add ?? []) {
-        stmts.push(db.prepare(`INSERT OR IGNORE INTO thread_labels (thread_id, label_id) SELECT ?, id FROM labels WHERE id = ? AND account_id IN ${ownedIn.sql}`).bind(threadId, l, ...ownedIn.params));
-      }
-      for (const l of body.remove ?? []) stmts.push(db.prepare(`DELETE FROM thread_labels WHERE thread_id = ? AND label_id = ?`).bind(threadId, l));
-      if (stmts.length) await runBatch(db, stmts, 40);
-      return { ok: true };
-    }
-    case "delete": {
-      const merged = await db.prepare(`SELECT id, gmail_thread_id FROM threads WHERE merged_into = ? AND account_id = ?`).bind(threadId, accId).all<{ id: string; gmail_thread_id: string }>();
-      const ids = [threadId, ...merged.results.map((m) => m.id)];
-      await db.batch([
-        db.prepare(`DELETE FROM thread_labels WHERE thread_id IN (${placeholders(ids.length)})`).bind(...ids),
-        db.prepare(`DELETE FROM attachments WHERE thread_id IN (${placeholders(ids.length)})`).bind(...ids),
-        db.prepare(`DELETE FROM messages WHERE thread_id IN (${placeholders(ids.length)})`).bind(...ids),
-        db.prepare(`DELETE FROM threads WHERE id IN (${placeholders(ids.length)})`).bind(...ids),
-      ]);
-      const gmailIds = [row.gmail_thread_id, ...merged.results.map((m) => m.gmail_thread_id)];
-      const acc = await gmailAccount();
-      if (acc) schedule(ops, Promise.all(gmailIds.map((g) => gmailPost(ops.env, acc, `threads/${g}/trash`, {}).catch(() => {}))));
-      return { ok: true };
-    }
-    default:
-      return { error: "unknown_action", status: 400 };
-  }
+/** The email the owner's own mailboxes send from — never block these. */
+async function ownEmails(db: D1Database, userId: string): Promise<Set<string>> {
+  const rows = await db.prepare(`SELECT email FROM accounts WHERE user_id = ? AND provider = 'domain'`).bind(userId).all<{ email: string }>();
+  return new Set(rows.results.map((r) => r.email.toLowerCase()));
 }
 
-mail.post("/threads/:id/actions", async (c) => {
+mail.post("/threads/actions", async (c) => {
+  const db = c.env.DB;
+  const user = c.get("user");
   const body = await c.req.json<ActionBody>().catch(() => ({}) as ActionBody);
-  const id = c.req.param("id");
-  const ops = mailOpsFromHono(c);
-  const r = await applyAction(ops, id, body);
-  if ("error" in r) return c.json({ error: r.error }, r.status as any);
-  if (body.action === "delete") return c.json({ ok: true, deleted: true });
-  const detail = await loadThreadDetail(c.env.DB, ops.userId, id);
-  return c.json(detail);
-});
+  const action = body.action ?? "";
+  const ids = [...new Set(body.ids ?? [])].slice(0, 200);
+  if (!ids.length || !action) return c.json({ error: "bad_request" }, 400);
+  const own = owned(c);
+  const ownIds: string[] = c.get("allAccountIds") ?? [];
+  if (!ownIds.length) return c.json({ ok: true, count: 0 });
+  const idinc = inClause(ids);
+  const mine = await db
+    .prepare(`SELECT * FROM threads WHERE id IN ${idinc.sql} AND account_id IN ${own.sql} AND merged_into IS NULL`)
+    .bind(...idinc.params, ...own.params)
+    .all<ThreadRow>();
+  const rows = mine.results;
+  if (!rows.length) return c.json({ ok: true, count: 0 });
+  const mineIds = rows.map((r) => r.id);
+  const minc = inClause(mineIds);
+  const t = now();
 
-mail.post("/threads/bulk", async (c) => {
-  const body = await c.req.json<ActionBody>().catch(() => ({}) as ActionBody);
-  const ids = (body.thread_ids ?? []).slice(0, 200);
-  if (!ids.length) return c.json({ error: "no_threads" }, 400);
-  if (body.action === "merge") return c.json({ error: "use_thread_action" }, 400);
-  // Threads may span several accounts; resolve each account once.
-  const ops = mailOpsFromHono(c);
-  const cache = await accountsById(c.env.DB, ops.userId, ops.accountIds);
-  let ok = 0;
-  for (const id of ids) {
-    const r = await applyAction(ops, id, body, cache);
-    if ("ok" in r) ok++;
+  switch (action) {
+    case "move": {
+      const folder = body.folder;
+      if (!folder || !["inbox", "archive", "trash"].includes(folder)) return c.json({ error: "invalid_folder" }, 400);
+      await db.prepare(`UPDATE threads SET bucket = ?, updated_at = ? WHERE id IN ${minc.sql}`).bind(folder, t, ...minc.params).run();
+      return c.json({ ok: true, count: mineIds.length });
+    }
+    case "delete": {
+      // Permanent delete only out of Trash or Spam — anything else is a move.
+      const doomed = rows.filter((r) => r.bucket === "trash" || r.bucket === "spam").map((r) => r.id);
+      await deleteThreadsCascade(c.env, doomed);
+      return c.json({ ok: true, count: doomed.length });
+    }
+    case "read":
+    case "unread": {
+      const un = action === "unread" ? 1 : 0;
+      await db.batch([
+        db.prepare(`UPDATE threads SET unread = ?, updated_at = ? WHERE id IN ${minc.sql}`).bind(un, t, ...minc.params),
+        ...(un ? [] : [db.prepare(`UPDATE messages SET unread = 0 WHERE thread_id IN ${minc.sql}`).bind(...minc.params)]),
+      ]);
+      return c.json({ ok: true, count: mineIds.length });
+    }
+    case "spam":
+    case "not_spam": {
+      const blocked = action === "spam";
+      const ownAddrs = await ownEmails(db, user.id);
+      // Latest incoming sender per thread, one query.
+      const senderRows = await db
+        .prepare(
+          `SELECT m.thread_id, m.account_id, LOWER(m.from_email) AS email, m.from_name FROM messages m
+           JOIN (SELECT thread_id, MAX(date) AS md FROM messages WHERE thread_id IN ${minc.sql} AND is_from_me = 0 GROUP BY thread_id) latest
+             ON latest.thread_id = m.thread_id AND latest.md = m.date
+           WHERE m.thread_id IN ${minc.sql} AND m.is_from_me = 0`
+        )
+        .bind(...minc.params, ...minc.params)
+        .all<{ thread_id: string; account_id: string; email: string; from_name: string }>();
+      // Own addresses move the thread but never get a sender decision. Others dedupe by email.
+      const decidables = new Map<string, { email: string; name: string; accountIds: Set<string> }>();
+      for (const r of senderRows.results) {
+        if (!r.email || ownAddrs.has(r.email)) continue;
+        const d = decidables.get(r.email) ?? { email: r.email, name: r.from_name ?? "", accountIds: new Set() };
+        d.accountIds.add(r.account_id);
+        decidables.set(r.email, d);
+      }
+      const senders = [...decidables.keys()];
+      if (senders.length) {
+        const status = blocked ? "blocked" : "allowed";
+        const emailsInc = inClause(senders);
+        // Update every existing owner-wide row, then upsert one row per (mailbox, sender) of the named threads.
+        await db
+          .prepare(`UPDATE contacts SET screen_status = ?, screened_at = ? WHERE email IN ${emailsInc.sql} AND account_id IN ${own.sql}`)
+          .bind(status, t, ...emailsInc.params, ...own.params)
+          .run();
+        const inserts: D1PreparedStatement[] = [];
+        for (const d of decidables.values()) {
+          for (const aid of d.accountIds) {
+            inserts.push(
+              db
+                .prepare(
+                  `INSERT INTO contacts (id, account_id, email, name, screen_status, screened_at, first_seen_at, last_seen_at, message_count)
+                   SELECT ?, ?, ?, ?, ?, ?, ?, ?, 0
+                   WHERE NOT EXISTS (SELECT 1 FROM contacts WHERE account_id = ? AND email = ?)`
+                )
+                .bind(crypto.randomUUID(), aid, d.email, d.name, status, t, t, t, aid, d.email)
+            );
+          }
+        }
+        if (inserts.length) await db.batch(inserts);
+        // Fan out: everything from these senders follows the decision.
+        await db
+          .prepare(
+            blocked
+              ? `UPDATE threads SET bucket = 'spam', updated_at = ? WHERE account_id IN ${own.sql} AND bucket IN ('inbox', 'archive') AND LOWER(last_from_email) IN ${emailsInc.sql}`
+              : `UPDATE threads SET bucket = 'inbox', updated_at = ? WHERE account_id IN ${own.sql} AND bucket = 'spam' AND LOWER(last_from_email) IN ${emailsInc.sql}`
+          )
+          .bind(t, ...own.params, ...emailsInc.params)
+          .run();
+      }
+      // The threads the action names always move, even when the sender couldn't be decided (or is an own address).
+      await db.prepare(`UPDATE threads SET bucket = ?, updated_at = ? WHERE id IN ${minc.sql}`).bind(blocked ? "spam" : "inbox", t, ...minc.params).run();
+      return c.json({ ok: true, count: mineIds.length });
+    }
+    case "label": {
+      const labelId = body.label_id ?? null;
+      if (labelId) {
+        const ok = await db.prepare(`SELECT id FROM labels WHERE id = ? AND user_id = ?`).bind(labelId, user.id).first();
+        if (!ok) return c.json({ error: "label_not_found" }, 404);
+      }
+      await db.prepare(`UPDATE threads SET label_id = ?, label_source = 'user', updated_at = ? WHERE id IN ${minc.sql}`).bind(labelId, t, ...minc.params).run();
+      return c.json({ ok: true, count: mineIds.length });
+    }
+    case "important": {
+      const on = body.on !== false;
+      await db.prepare(`UPDATE threads SET important = ?, important_source = 'user', updated_at = ? WHERE id IN ${minc.sql}`).bind(on ? 1 : 0, t, ...minc.params).run();
+      return c.json({ ok: true, count: mineIds.length });
+    }
+    default:
+      return c.json({ error: "unknown_action" }, 400);
   }
-  return c.json({ ok: true, count: ok });
 });
 
 // ---------- Attachment proxy ----------
 mail.get("/messages/:id/attachments/:attId", async (c) => {
   const db = c.env.DB;
-  const user = c.get("user");
   const att = await db
     .prepare(
-      `SELECT a.*, m.gmail_message_id FROM attachments a JOIN messages m ON m.id = a.message_id JOIN accounts ac ON ac.id = a.account_id WHERE a.id = ? AND a.message_id = ? AND ac.user_id = ?`
+      `SELECT a.* FROM attachments a JOIN accounts ac ON ac.id = a.account_id
+       WHERE a.id = ? AND a.message_id = ? AND ac.user_id = ? AND ac.provider = 'domain'`
     )
-    .bind(c.req.param("attId"), c.req.param("id"), user.id)
-    .first<AttachmentRow & { gmail_message_id: string }>();
+    .bind(c.req.param("attId"), c.req.param("id"), c.get("user").id)
+    .first<AttachmentRow>();
   if (!att) return c.json({ error: "not_found" }, 404);
-  const acc = await db.prepare(`SELECT * FROM accounts WHERE id = ?`).bind(att.account_id).first<AccountRow>();
-  if (!acc) return c.json({ error: "not_found" }, 404);
   const download = c.req.query("download") === "1";
   const safeName = (att.filename || "attachment").replace(/[\r\n"]/g, "_");
   let ctype = att.mime_type || "application/octet-stream";
   if (/^text\/html/i.test(ctype) || /^image\/svg/i.test(ctype)) ctype = "application/octet-stream";
-  const headersFor = (len: number) => ({
-    "content-type": ctype,
-    "content-length": String(len),
-    "content-disposition": `${download ? "attachment" : "inline"}; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(att.filename || "attachment")}`,
-    "cache-control": "private, max-age=3600",
-    "x-content-type-options": "nosniff",
+  const { loadAttachmentBytes } = await import("../blobs");
+  const bytes = await loadAttachmentBytes(c.env, att);
+  if (!bytes) return c.json({ error: "attachment_not_stored" }, 404);
+  return new Response(bytes, {
+    headers: {
+      "content-type": ctype,
+      "content-length": String(bytes.byteLength),
+      "content-disposition": `${download ? "attachment" : "inline"}; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(att.filename || "attachment")}`,
+      "cache-control": "private, max-age=3600",
+      "x-content-type-options": "nosniff",
+    },
   });
-  if (acc.provider === "domain") {
-    const { loadAttachmentBytes } = await import("../blobs");
-    const bytes = await loadAttachmentBytes(c.env, att);
-    if (!bytes) return c.json({ error: "attachment_not_stored" }, 404);
-    return new Response(bytes, { headers: headersFor(bytes.byteLength) });
-  }
-  let res: Response;
-  try {
-    res = await gmailFetch(c.env, acc, `messages/${att.gmail_message_id}/attachments/${att.gmail_attachment_id}`);
-  } catch (e) {
-    return c.json({ error: "gmail_error", message: ((e as Error).message ?? "").slice(0, 300) }, 502);
-  }
-  if (!res.ok) return c.json({ error: "gmail_error", status: res.status }, 502);
-  const j = (await res.json()) as { data?: string; size?: number };
-  const bytes = b64urlDecodeBytes(j.data ?? "");
-  return new Response(bytes, { headers: headersFor(bytes.byteLength) });
-});
-
-// ---------- Files ----------
-mail.get("/files", async (c) => {
-  const db = c.env.DB;
-  const sc = scope(c, "a");
-  const page = Math.max(0, parseInt(c.req.query("page") ?? "0", 10) || 0);
-  const q = (c.req.query("q") ?? "").trim();
-  const params: unknown[] = [...sc.params];
-  let extra = "";
-  if (q) {
-    extra = ` AND (a.filename LIKE ? OR t.subject LIKE ?)`;
-    params.push(`%${q}%`, `%${q}%`);
-  }
-  const rows = await db
-    .prepare(
-      `SELECT a.*, t.subject AS t_subject, t.custom_subject AS t_custom_subject, m.from_email, m.from_name FROM attachments a JOIN messages m ON m.id = a.message_id JOIN threads t ON t.id = a.thread_id WHERE ${sc.sql} AND a.is_inline = 0${extra} ORDER BY a.created_at DESC LIMIT ? OFFSET ?`
-    )
-    .bind(...params, PAGE + 1, page * PAGE)
-    .all<AttachmentRow & { t_subject: string; t_custom_subject: string | null; from_email: string; from_name: string }>();
-  const hasMore = rows.results.length > PAGE;
-  const files = rows.results.slice(0, PAGE).map((r) => toAttachment(r, { thread_subject: r.t_custom_subject ?? r.t_subject, from: { email: r.from_email, name: r.from_name } }));
-  return c.json({ files, next_page: hasMore ? page + 1 : null });
 });
 
 export default mail;

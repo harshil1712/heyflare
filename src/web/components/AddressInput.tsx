@@ -3,7 +3,6 @@ import { X } from "lucide-react";
 import type { Address } from "@shared/types";
 import { cn } from "@/lib/utils";
 import { useSuggest } from "../api";
-import { Avatar } from "./Avatar";
 
 export function parseAddresses(s: string): Address[] {
   const out: Address[] = [];
@@ -57,12 +56,12 @@ export function AddressInput({
   const showMenu = open && text.trim().length > 0 && suggestions.length > 0;
 
   return (
-    <div className="relative flex items-start gap-3 py-1.5 border-b border-border" onClick={() => inputRef.current?.focus()}>
+    <div className="relative flex items-start gap-3 px-4 py-1.5 border-b border-border" onClick={() => inputRef.current?.focus()}>
       <span className="w-14 shrink-0 pt-1 text-[13px] text-muted-foreground select-none">{label}</span>
       <div className="flex-1 min-w-0 flex flex-wrap gap-1 items-center">
         {value.map((a) => (
           <span key={a.email} className="inline-flex items-center gap-1.5 h-6 rounded-md bg-muted pl-1 pr-1 text-[13px] text-foreground max-w-full" title={a.email}>
-            <Avatar email={a.email} name={a.name} src={a.avatar_url} size={16} />
+            
             <span className="truncate max-w-56">{a.name || a.email}</span>
             <button
               type="button"
@@ -120,7 +119,7 @@ export function AddressInput({
               onMouseEnter={() => setHi(i)}
               onClick={() => commit({ email: c.email, name: c.name })}
             >
-              <Avatar email={c.email} name={c.name} src={c.avatar_url} size={20} />
+              
               <span className="flex-1 min-w-0 flex items-baseline gap-1.5">
                 <span className="text-[13px] truncate">{c.name || c.email}</span>
                 {c.name && <span className="text-xs text-muted-foreground truncate">{c.email}</span>}

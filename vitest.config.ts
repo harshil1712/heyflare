@@ -13,8 +13,9 @@ export default defineConfig({
       miniflare: {
         bindings: {
           SESSION_SECRET: "test-session-secret-phase0",
-          PUBSUB_VERIFICATION_TOKEN: "test-pubsub-token",
         },
+        // A second database, left unmigrated so the 0027 upgrade test can populate a 0026 schema.
+        d1Databases: { DB_UPGRADE: "heyflare-upgrade-test" },
       },
     }),
   ],

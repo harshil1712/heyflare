@@ -23,10 +23,7 @@ export function installSwMessageListener(queryClient: QueryClient): void {
     if (!isNewMailMessage(event.data)) return;
     // Core mail caches — the same prefixes the action mutations sweep.
     queryClient.invalidateQueries({ queryKey: keys.counts });
-    queryClient.invalidateQueries({ queryKey: keys.imbox });
     queryClient.invalidateQueries({ queryKey: ["threads"] });
-    queryClient.invalidateQueries({ queryKey: keys.feed });
-    queryClient.invalidateQueries({ queryKey: keys.screener });
     // Cheap: keeps the OS badge honest on platforms where the page owns the badge.
     if (typeof event.data.badge === "number") void syncAppBadge(event.data.badge);
   });

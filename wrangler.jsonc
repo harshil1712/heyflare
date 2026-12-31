@@ -13,7 +13,7 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/auth/*", "/pubsub/*", "/mcp", "/mcp/*"]
+    "run_worker_first": ["/api/*", "/auth/*"]
   },
   "d1_databases": [
     { "binding": "DB", "database_name": "heyflare-db", "migrations_dir": "migrations" }
@@ -21,9 +21,8 @@
   "r2_buckets": [
     { "binding": "ATTACHMENTS", "bucket_name": "heyflare-attachments" }
   ],
-  // One daily cron (dispatched by runCron in src/worker/index.ts): the retention sweep plus
-  // backstops. Scheduled sends and bubble-ups fire as Workflow timers (TIMERS binding), Gmail watch
-  // renewal is a SyncActor alarm, and missed Pub/Sub pushes are caught on app activity (GET /counts).
+  // One daily cron (dispatched by runCron in src/worker/index.ts): the Trash/Spam retention sweep
+  // plus the scheduled-send backstop. Sends themselves fire as Workflow timers (TIMERS binding).
   "triggers": { "crons": ["0 4 * * *"] },
   "vars": {
     "APP_NAME": "heyflare",
@@ -34,15 +33,13 @@
     "remote": true
   },
   "workflows": [{ "name": "heyflare-timers", "binding": "TIMERS", "class_name": "TimerWorkflow" }],
-  "durable_objects": {
-    "bindings": [
-      { "name": "SYNC_ACTOR", "class_name": "SyncActor" }
-    ]
-  },
+  // The D1 database lives in Western Europe; run the Worker there too.
+  "placement": { "region": "aws:eu-central-1" },
   "migrations": [
     { "tag": "v1-sync-actor", "new_sqlite_classes": ["SyncActor"] },
     { "tag": "v2-assistant-agent", "new_sqlite_classes": ["AssistantAgent"] },
-    { "tag": "v3-remove-assistant-agent", "deleted_classes": ["AssistantAgent"] }
+    { "tag": "v3-remove-assistant-agent", "deleted_classes": ["AssistantAgent"] },
+    { "tag": "v4-remove-sync-actor", "deleted_classes": ["SyncActor"] }
   ],
   // Optional: a custom hostname instead of *.workers.dev (a zone on your account with no existing DNS record for the host):
   // "routes": [{ "pattern": "mail.example.com", "custom_domain": true }],

@@ -1,10 +1,10 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../env";
-import type { UserRow, AccountRow } from "../db";
+import type { UserRow } from "../db";
 import { uid, now, toUser } from "../db";
-import { hashPassword, verifyPassword, createSession, destroySession, getSessionUser } from "../auth";
-import { googleAuthUrl, googleConfigured, exchangeCode, fetchUserInfo } from "../google";
+import { hashPassword, verifyPassword, createSession, destroySession } from "../auth";
 import { verifyTotp, matchRecoveryCode } from "../totp";
+import { DEFAULT_LABELS } from "../ai/triage";
 
 const auth = new Hono<AppEnv>();
 
@@ -44,7 +44,7 @@ async function userCount(db: D1Database): Promise<number> {
 // Single-owner instance: /auth/status tells the client whether first-run setup is still needed.
 auth.get("/status", async (c) => {
   const n = await userCount(c.env.DB);
-  return c.json({ setup_required: n === 0, google_configured: googleConfigured(c.env) });
+  return c.json({ setup_required: n === 0 });
 });
 
 // One-time setup: creates the sole owner. Disabled forever once a user exists.
@@ -73,6 +73,11 @@ auth.post("/setup", async (c) => {
     .prepare(`INSERT INTO users (id, email, name, password_hash, role, disabled, settings_json, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, 0, '{}', ?, ?)`)
     .bind(user.id, user.email, user.name, user.password_hash, user.role, user.created_at, user.last_login_at)
     .run();
+  // First-run defaults: the starter label set the classifier files into.
+  const t = now();
+  await db.batch(
+    DEFAULT_LABELS.map((l, i) => db.prepare(`INSERT INTO labels (id, user_id, name, description, position, created_at) VALUES (?, ?, ?, ?, ?, ?)`).bind(uid(), user.id, l.name, l.description, i, t))
+  );
   await createSession(c, user.id);
   return c.json({ user: toUser(user) });
 });
@@ -156,130 +161,5 @@ export function appOrigin(c: any): string {
   const url = new URL(c.req.url);
   return url.hostname === "localhost" || url.hostname === "127.0.0.1" ? url.origin : c.env.APP_URL || url.origin;
 }
-
-function redirectUriFor(c: any): string {
-  return `${appOrigin(c)}/auth/google/callback`;
-}
-
-/**
- * States minted for the "open Google in the real browser" handoff carry this prefix, so the callback
- * knows to finish with a plain confirmation page instead of redirecting into the app's webview.
- */
-export const HANDOFF_PREFIX = "hx_";
-auth.get("/google/start", async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) return c.redirect("/login?next=/settings/accounts");
-  if (!googleConfigured(c.env)) {
-    return c.json({ error: "google_not_configured", message: "Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET secrets." }, 500);
-  }
-  const state = uid();
-  await c.env.DB.prepare(`INSERT INTO oauth_states (state, user_id, created_at) VALUES (?, ?, ?)`).bind(state, user.id, now()).run();
-  // Prune old states opportunistically.
-  c.executionCtx.waitUntil(c.env.DB.prepare(`DELETE FROM oauth_states WHERE created_at < ?`).bind(now() - 3600_000).run());
-  const hint = c.req.query("login_hint") ?? undefined;
-  return c.redirect(googleAuthUrl(c.env, state, redirectUriFor(c), hint));
-});
-
-/** Standalone page shown in the browser tab that finished a handoff (the app is a separate window). */
-function handoffPage(title: string, detail: string, ok: boolean): string {
-  const esc = (v: string) => v.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]!);
-  const deep = `heyflare://oauth-complete?ok=${ok ? "1" : "0"}`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="refresh" content="0;url=${esc(deep)}">
-<title>${esc(title)} · heyflare</title><style>
-:root{color-scheme:light dark}
-body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#fff;color:#37352f;
-font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
-main{max-width:22rem;padding:2rem;text-align:center}
-.mark{width:40px;height:40px;border-radius:10px;background:#37352f;color:#fff;display:flex;align-items:center;
-justify-content:center;font-weight:700;margin:0 auto 1.25rem}
-h1{font-size:17px;margin:0 0 .4rem;font-weight:600}
-p{margin:0 0 1.25rem;color:rgba(55,53,47,.65)}
-a{display:inline-block;padding:.7rem 1.1rem;border-radius:10px;background:#37352f;color:#fff;text-decoration:none;font-weight:600}
-@media (prefers-color-scheme:dark){body{background:#191919;color:#d4d4d4}.mark{background:#d4d4d4;color:#191919}p{color:rgba(255,255,255,.55)}a{background:#d4d4d4;color:#191919}}
-</style>
-<script>try{location.replace(${JSON.stringify(deep)})}catch(e){}</script>
-</head><body><main><div class="mark">h</div><h1>${esc(title)}</h1><p>${esc(detail)}</p>
-<a href="${esc(deep)}">Return to heyflare</a></main></body></html>`;
-}
-
-/**
- * Unauthenticated entry point for the Mac app: the app (which *is* signed in) mints a state through
- * `POST /api/accounts/connect-link`, then opens this URL in the system browser, which has no session.
- * The state row identifies the user, so no cookie is needed here.
- */
-auth.get("/google/handoff", async (c) => {
-  const state = c.req.query("state") ?? "";
-  if (!googleConfigured(c.env)) {
-    return c.json({ error: "google_not_configured", message: "Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET secrets." }, 500);
-  }
-  if (!state.startsWith(HANDOFF_PREFIX)) return c.json({ error: "invalid_state" }, 400);
-  const st = await c.env.DB.prepare(`SELECT state FROM oauth_states WHERE state = ? AND created_at > ?`).bind(state, now() - 3600_000).first<{ state: string }>();
-  if (!st) return c.json({ error: "invalid_state" }, 400);
-  const hint = c.req.query("login_hint") ?? undefined;
-  return c.redirect(googleAuthUrl(c.env, state, redirectUriFor(c), hint));
-});
-
-auth.get("/google/callback", async (c) => {
-  const code = c.req.query("code");
-  const state = c.req.query("state");
-  const err = c.req.query("error");
-  if (err) {
-    if ((c.req.query("state") ?? "").startsWith(HANDOFF_PREFIX)) {
-      return c.html(handoffPage("Not connected", "Google reported: " + err + ". You can close this tab and try again from heyflare.", false), 200);
-    }
-    return c.redirect(`/?connect_error=${encodeURIComponent(err)}`);
-  }
-  if (!code || !state) return c.json({ error: "missing_code_or_state" }, 400);
-  const db = c.env.DB;
-  const handoff = state.startsWith(HANDOFF_PREFIX);
-  const st = await db.prepare(`SELECT * FROM oauth_states WHERE state = ? AND created_at > ?`).bind(state, now() - 3600_000).first<{ user_id: string }>();
-  if (!st) return c.json({ error: "invalid_state" }, 400);
-  await db.prepare(`DELETE FROM oauth_states WHERE state = ?`).bind(state).run();
-  const user = await db.prepare(`SELECT * FROM users WHERE id = ?`).bind(st.user_id).first<UserRow>();
-  if (!user) return c.json({ error: "unauthorized" }, 401);
-
-  try {
-    const tok = await exchangeCode(c.env, code, redirectUriFor(c));
-    const info = await fetchUserInfo(tok.access_token);
-    if (!info.email) return c.json({ error: "no_email_from_google" }, 400);
-    const expiresAt = now() + (tok.expires_in ?? 3600) * 1000;
-    const existing = await db.prepare(`SELECT * FROM accounts WHERE user_id = ? AND email = ?`).bind(user.id, info.email).first<AccountRow>();
-    let accountId: string;
-    if (existing) {
-      accountId = existing.id;
-      await db
-        .prepare(
-          `UPDATE accounts SET access_token = ?, refresh_token = COALESCE(?, refresh_token), token_expires_at = ?, scopes = ?, sync_status = 'idle', sync_error = NULL, display_name = CASE WHEN display_name = '' THEN ? ELSE display_name END, avatar_url = CASE WHEN ? <> '' THEN ? ELSE avatar_url END, photos_synced_at = NULL WHERE id = ?`
-        )
-        .bind(tok.access_token, tok.refresh_token ?? null, expiresAt, tok.scope ?? '', info.name, info.picture, info.picture, existing.id)
-        .run();
-    } else {
-      accountId = uid();
-      await db
-        .prepare(
-          `INSERT INTO accounts (id, user_id, provider, email, display_name, access_token, refresh_token, token_expires_at, scopes, history_id, initial_sync_done, initial_sync_page_token, initial_sync_count, sync_status, sync_error, last_synced_at, signature, cover_art, avatar_url, created_at)
-           VALUES (?, ?, 'gmail', ?, ?, ?, ?, ?, ?, NULL, 0, NULL, 0, 'idle', NULL, NULL, '', '', ?, ?)`
-        )
-        .bind(accountId, user.id, info.email, info.name, tok.access_token, tok.refresh_token ?? null, expiresAt, tok.scope ?? '', info.picture, now())
-        .run();
-    }
-    // Kick off the first sync + Gmail watch in the background.
-    const account = await db.prepare(`SELECT * FROM accounts WHERE id = ?`).bind(accountId).first<AccountRow>();
-    if (account) {
-      const { wakeSyncActor } = await import("../sync-actor");
-      const { ensureGmailWatch } = await import("../pubsub");
-      c.executionCtx.waitUntil(wakeSyncActor(c.env, account.id, "connect").then(() => ensureGmailWatch(c.env, account)));
-    }
-    if (handoff) {
-      return c.html(handoffPage("Connected", `${info.email} is now syncing. You can close this tab and go back to heyflare.`, true), 200);
-    }
-    return c.redirect(`/?connected=1&account=${accountId}`);
-  } catch (e) {
-    const msg = ((e as Error).message ?? "oauth_failed").slice(0, 200);
-    if (handoff) return c.html(handoffPage("Not connected", `${msg}. You can close this tab and try again from heyflare.`, false), 200);
-    return c.redirect(`/?connect_error=${encodeURIComponent(msg)}`);
-  }
-});
 
 export default auth;

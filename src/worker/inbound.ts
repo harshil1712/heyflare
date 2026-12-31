@@ -1,16 +1,14 @@
-// Inbound mail for custom-domain mailboxes: Cloudflare Email Routing (catch-all → this Worker) → parse → ingest.
+// Inbound mail for domain mailboxes: Cloudflare Email Routing (catch-all → this Worker) → parse → ingest.
 import PostalMime from "postal-mime";
 import type { Env } from "./env";
 import type { AccountRow, DomainRow } from "./db";
 import { uid, now, logSync } from "./db";
-import { ingestParsed, type IngestOptions } from "./sync";
+import { ingestParsed, type IngestResult } from "./ingest";
 import { parseAddressList, type ParsedMessage, type ParsedAttachment } from "./mime";
 import { htmlToText } from "./sanitize";
 import type { Address } from "@shared/types";
-import { maybeAutoScreenSpam } from "./ai/spam";
 
 const MAX_RAW = 25 * 1024 * 1024;
-const MAX_BLOB = 900 * 1024;
 
 interface ForwardableEmailMessage {
   readonly from: string;
@@ -84,16 +82,15 @@ export async function parseInbound(raw: ReadableStream<Uint8Array> | ArrayBuffer
       size,
       contentId,
       isInline: a.disposition === "inline" || (!!contentId && a.disposition !== "attachment"),
-      blob: buf && size <= MAX_BLOB ? buf : undefined,
+      // Always pass the bytes: putAttachmentBlob decides between D1 and R2 by size.
+      blob: buf ?? undefined,
     });
   }
   const messageId = String(email.messageId ?? headers["message-id"] ?? "").trim();
   const snippetSrc = (text || htmlToText(html)).replace(/\s+/g, " ").trim();
   return {
-    gmailId: messageId || `inbound-${uid()}`,
-    labelIds: ["UNREAD"],
+    externalId: messageId || `inbound-${uid()}`,
     snippet: snippetSrc.slice(0, 200),
-    internalDate: Number.isNaN(date) ? now() : date,
     sizeEstimate: 0,
     headers,
     from,
@@ -110,6 +107,8 @@ export async function parseInbound(raw: ReadableStream<Uint8Array> | ArrayBuffer
     listId: headers["list-id"] ?? "",
     precedence: headers["precedence"] ?? "",
     autoSubmitted: headers["auto-submitted"] ?? "",
+    isFromMe: false,
+    unread: true,
     text,
     html,
     attachments,
@@ -117,19 +116,15 @@ export async function parseInbound(raw: ReadableStream<Uint8Array> | ArrayBuffer
 }
 
 /** Store an already-parsed inbound message into a mailbox (dedupes on Message-ID). */
-export async function deliverInbound(env: Env, account: AccountRow, parsed: Omit<ParsedMessage, "threadId">, opts: IngestOptions = {}): Promise<{ added: number; threadIds: string[] }> {
+export async function deliverInbound(env: Env, account: AccountRow, parsed: Omit<ParsedMessage, "threadId">): Promise<IngestResult> {
   const db = env.DB;
   if (parsed.messageId) {
-    const dup = await db.prepare(`SELECT id FROM messages WHERE account_id = ? AND (message_id_header = ? OR gmail_message_id = ?) LIMIT 1`).bind(account.id, parsed.messageId, parsed.gmailId).first();
+    const dup = await db.prepare(`SELECT id FROM messages WHERE account_id = ? AND (message_id_header = ? OR gmail_message_id = ?) LIMIT 1`).bind(account.id, parsed.messageId, parsed.externalId).first();
     if (dup) return { added: 0, threadIds: [] };
-  }
-  const spam = await maybeAutoScreenSpam(env, account, parsed);
-  if (spam === "spam") {
-    await logSync(db, account.id, "info", `AI spam screen-out: ${parsed.from.email} — ${parsed.subject.slice(0, 80)}`);
   }
   const threadId = (await threadKeyFor(db, account.id, parsed.inReplyTo, parsed.references)) ?? uid();
   const full: ParsedMessage = { ...parsed, threadId };
-  const r = await ingestParsed(env, account, [full], opts);
+  const r = await ingestParsed(env, account, [full]);
   await db.prepare(`UPDATE accounts SET last_synced_at = ? WHERE id = ?`).bind(now(), account.id).run();
   return r;
 }

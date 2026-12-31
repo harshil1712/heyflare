@@ -1,7 +1,7 @@
 // Shared API types between worker and web.
 
-export type Bucket = "screener" | "imbox" | "feed" | "paper_trail" | "screened_out" | "trash";
-export type ScreenStatus = "pending" | "imbox" | "feed" | "paper_trail" | "screened_out";
+export type Folder = "inbox" | "archive" | "spam" | "trash";
+export type SenderStatus = "pending" | "allowed" | "blocked";
 
 export interface User {
   id: string;
@@ -15,80 +15,52 @@ export interface User {
 
 export interface UserSettings {
   theme?: "light" | "dark" | "system";
-  // Default place for new screened-in senders. Not a rule, just the default selection.
-  defaultScreenTarget?: Exclude<ScreenStatus, "pending" | "screened_out">;
   undoSendSeconds?: number; // 0 disables
-  showPreviews?: boolean;
-  /** Days to keep Paper Trail threads (0 = forever). Cron deletes older ones. */
-  paperTrailRetentionDays?: number;
-  /** Days to keep Trash threads (0 = forever). */
-  trashRetentionDays?: number;
-  /**
-   * Custom-domain inbound: use Workers AI (Clef) to auto screen-out clear spam.
-   * Default on when unset. Gmail still uses Google's SPAM label instead.
-   */
-  aiSpamScreen?: boolean;
+  /** Inbound AI triage (spam/label/importance). Default on when unset. */
+  triage?: boolean;
+  /** Days to keep Trash and Spam threads (0/unset = keep forever). */
+  deleteAfterDays?: number;
 }
 
-export interface Account {
+export interface Mailbox {
   id: string;
   email: string;
   display_name: string;
-  provider: "gmail" | "domain";
   domain_id: string | null;
-  initial_sync_done: boolean;
-  initial_sync_count: number;
-  sync_status: "idle" | "syncing" | "error" | "disconnected";
-  sync_error: string | null;
-  last_synced_at: number | null;
   signature: string;
-  cover_art: string;
-  avatar_url: string;
-  photos_synced_at: number | null;
   created_at: number;
 }
 
 export interface Address {
   email: string;
   name: string;
-  avatar_url?: string;
 }
 
 export interface Label {
-  account_id: string;
   id: string;
   name: string;
-  color: string;
+  description: string;
+  position: number;
 }
 
 export interface ThreadSummary {
-  account_id: string;
   id: string;
-  subject: string; // custom_subject ?? subject
-  original_subject: string;
+  mailbox_id: string;
+  subject: string;
   snippet: string;
-  bucket: Bucket;
-  seen: boolean;
+  folder: Folder;
   unread: boolean;
-  reply_later: boolean;
-  set_aside: boolean;
-  bubble_up_at: number | null;
-  bubbled: boolean;
-  note: string;
+  important: boolean;
+  label_id: string | null;
   has_attachments: boolean;
-  trackers_blocked: number;
   participants: Address[];
   last_from: Address;
   message_count: number;
-  first_message_at: number;
   last_message_at: number;
-  labels: Label[];
-  // Screener-only: status of the sender's contact
-  sender_status?: ScreenStatus;
+  sent_only: boolean;
 }
 
 export interface Attachment {
-  account_id: string;
   id: string;
   message_id: string;
   thread_id: string;
@@ -97,13 +69,9 @@ export interface Attachment {
   size: number;
   is_inline: boolean;
   created_at: number;
-  // Optional context (Files page)
-  thread_subject?: string;
-  from?: Address;
 }
 
 export interface Message {
-  account_id: string;
   id: string;
   thread_id: string;
   from: Address;
@@ -126,64 +94,14 @@ export interface Message {
 
 export interface ThreadDetail extends ThreadSummary {
   messages: Message[];
-  merged_threads: { id: string; subject: string }[];
-  /** Whether the latest sender is bundled (for the Bundle / Unbundle toggle). */
-  sender_bundled: boolean;
-}
-
-export interface Contact {
-  account_id: string;
-  id: string;
-  email: string;
-  name: string;
-  screen_status: ScreenStatus;
-  screened_at: number | null;
-  first_seen_at: number;
-  last_seen_at: number;
-  message_count: number;
-  notes: string;
-  avatar_url: string;
-  /** All their mail collapses into one row in the Imbox / Paper Trail. */
-  bundled: boolean;
-}
-
-/**
- * One person, merged across every account that has heard from them. Contact rows are per (account, email);
- * the list and detail views collapse them so someone who writes to three of your addresses is one entry.
- */
-export interface MergedContact extends Contact {
-  /** True when the accounts disagree about where this person's mail goes. */
-  mixed: boolean;
-  accounts: { account_id: string; contact_id: string; screen_status: ScreenStatus; bundled: boolean }[];
-}
-
-/** Whether a screening / bundling change applies to every connected account, or only the one it came from. */
-export type DecisionScope = "all" | "account";
-
-/** One bundled sender, standing in for all of their threads in a list. */
-export interface Bundle {
-  id: string;
-  contact_id: string;
-  account_id: string;
-  email: string;
-  name: string;
-  avatar_url: string;
-  status: "open" | "seen";
-  thread_count: number;
-  message_count: number;
-  latest: ThreadSummary;
-  first_message_at: number;
-  last_message_at: number;
-}
-
-export interface BundleDetail {
-  bundle: Bundle;
-  threads: (ThreadSummary & { latest_message: Message | null })[];
+  /** Latest sender and their screening decision. */
+  sender: { email: string; status: SenderStatus } | null;
+  spam_score: number | null;
 }
 
 export interface Draft {
-  account_id: string;
   id: string;
+  mailbox_id: string;
   thread_id: string | null;
   reply_to_message_id: string | null;
   to: Address[];
@@ -194,27 +112,18 @@ export interface Draft {
   send_at: number | null;
   status: "draft" | "scheduled" | "sending" | "sent" | "failed";
   error: string | null;
+  attachments: { id: string; filename: string; mime_type: string; size: number }[];
   created_at: number;
   updated_at: number;
 }
 
-export interface ImboxResponse {
-  new_threads: ThreadSummary[];
-  seen_threads: ThreadSummary[];
-  reply_later: ThreadSummary[];
-  set_aside: ThreadSummary[];
-  screener_count: number;
-  screener_senders: (Address & { account_id: string; thread_count: number })[];
-  bundles: Bundle[];
-}
-
 export interface Counts {
-  screener: number;
-  imbox_new: number;
-  feed_new: number;
-  paper_trail_new: number;
-  reply_later: number;
-  set_aside: number;
+  inbox: number;
+  spam: number;
+  drafts: number;
+  scheduled: number;
+  /** Unread inbox threads per mailbox id. */
+  by_mailbox: Record<string, number>;
 }
 
 export interface ApiError {
@@ -237,13 +146,61 @@ export interface Domain {
   sending: "cloudflare" | "resend" | "none";
   catch_all_account_id: string | null;
   error: string | null;
+  /** Present on POST /domains and /verify when the catch-all points elsewhere but mail still reaches us. */
+  notice?: string | null;
   dns: DnsRecord[];
   instructions: string[];
-  mailboxes: Account[];
+  mailboxes: Mailbox[];
   created_at: number;
 }
 
 export interface TwoFactorStatus {
   enabled: boolean;
   recovery_left: number;
+}
+
+// ---------- Endpoint contracts (used by worker routes AND the web client) ----------
+
+export interface ApiErrorBody {
+  error: string;
+  message?: string;
+  mx?: string[];
+}
+
+export interface ContactSuggestion {
+  email: string;
+  name: string;
+}
+export interface ContactsSuggestResponse {
+  contacts: ContactSuggestion[];
+}
+
+export interface PasswordChangeBody {
+  current: string;
+  next: string;
+}
+
+export interface TwoFactorSetupResponse {
+  secret: string;
+  otpauth_url: string;
+}
+export interface TwoFactorCodeBody {
+  code: string;
+}
+export interface RecoveryCodesResponse {
+  ok: boolean;
+  recovery_codes: string[];
+}
+export interface TwoFactorDisableBody {
+  password: string;
+  code: string;
+}
+
+export interface SearchResult {
+  threads: ThreadSummary[];
+  /** Next page number, or null when this is the last page. */
+  next: number | null;
+  q: string;
+  mode?: string;
+  highlights: { thread_id: string; snippet: string | null }[];
 }

@@ -19,29 +19,21 @@ const fmtHint = (ms: number) => {
   return `${d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}, ${time}`;
 };
 
-export function bubblePresets(): { label: string; at: number; hint: string; icon: React.ReactNode }[] {
+export function schedulePresets(): { label: string; at: number; hint: string; icon: React.ReactNode }[] {
   const now = new Date();
   const out: { label: string; at: number; hint: string; icon: React.ReactNode }[] = [];
-  const laterToday = at(now, Math.min(now.getHours() + 3, 22));
+  const laterToday = at(now, Math.min(now.getHours() + 3, 21));
   if (laterToday > Date.now() + 15 * 60_000) out.push({ label: "Later today", at: laterToday, hint: fmtHint(laterToday), icon: <Coffee /> });
-  else {
-    const tonight = at(now, 20);
-    if (tonight > Date.now()) out.push({ label: "This evening", at: tonight, hint: fmtHint(tonight), icon: <Moon /> });
-  }
   const tomorrow = new Date(now);
   tomorrow.setDate(now.getDate() + 1);
-  out.push({ label: "Tomorrow morning", at: at(tomorrow, 8), hint: fmtHint(at(tomorrow, 8)), icon: <Sunrise /> });
-  const weekend = new Date(now);
-  const daysToSat = (6 - now.getDay() + 7) % 7 || 7;
-  weekend.setDate(now.getDate() + daysToSat);
-  out.push({ label: "This weekend", at: at(weekend, 9), hint: fmtHint(at(weekend, 9)), icon: <Sun /> });
-  const nextWeek = new Date(now);
+  out.push({ label: "Tomorrow", at: at(tomorrow, 9), hint: fmtHint(at(tomorrow, 9)), icon: <Sunrise /> });
+  const monday = new Date(now);
   const daysToMon = (1 - now.getDay() + 7) % 7 || 7;
-  nextWeek.setDate(now.getDate() + daysToMon);
-  out.push({ label: "Next week", at: at(nextWeek, 8), hint: fmtHint(at(nextWeek, 8)), icon: <CalendarDays /> });
-  const month = new Date(now);
-  month.setMonth(now.getMonth() + 1);
-  out.push({ label: "In a month", at: at(month, 8), hint: fmtHint(at(month, 8)), icon: <CalendarClock /> });
+  monday.setDate(now.getDate() + daysToMon);
+  if (daysToMon > 1) out.push({ label: "Monday", at: at(monday, 9), hint: fmtHint(at(monday, 9)), icon: <CalendarDays /> });
+  const nextWeek = new Date(now);
+  nextWeek.setDate(now.getDate() + 7);
+  out.push({ label: "Next week", at: at(nextWeek, 9), hint: fmtHint(at(nextWeek, 9)), icon: <CalendarClock /> });
   return out;
 }
 
@@ -54,7 +46,7 @@ const TIMES = Array.from({ length: 24 * 2 }, (_, i) => {
 
 /** Date/time chooser for Bubble Up and Send Later. Presets + calendar + time. Returns a ms timestamp. */
 export function DateTimePicker({ onPick, onCancel, title = "Bubble up", verb = "Bubble up", embedded }: { onPick: (ms: number) => void; onCancel?: () => void; title?: string; verb?: string; embedded?: boolean }) {
-  const presets = useMemo(bubblePresets, []);
+  const presets = useMemo(schedulePresets, []);
   const [day, setDay] = useState<Date | undefined>(() => {
     const d = new Date();
     d.setDate(d.getDate() + 1);

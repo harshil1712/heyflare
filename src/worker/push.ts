@@ -1,10 +1,6 @@
-// Web Push: subscription CRUD, Imbox/Screener gating, VAPID-authenticated pushes (SW shows the title).
+// Web Push: subscription CRUD + VAPID-authenticated pushes (the service worker shows the title).
 import type { Env } from "./env";
-import type { ThreadRow } from "./db";
-import { uid, now } from "./db";
-import { accountIdsForUser, badgeCount } from "./counts";
-
-const COOLDOWN_MS = 6 * 3600_000; // don't re-notify the same thread within 6h
+import { uid, now, domainAccountIds, inClause } from "./db";
 
 export interface PushSubRow {
   id: string;
@@ -17,77 +13,15 @@ export interface PushSubRow {
   last_seen_at: number;
 }
 
-type NotifyThread = Pick<ThreadRow, "id" | "bucket" | "seen" | "reply_later" | "is_sent_only" | "last_from_email" | "last_from_name">;
-
-/** Threads that should wake the user's phone: Imbox, Reply Later, or Screener. */
-export function threadsToNotify(threads: Pick<ThreadRow, "id" | "bucket" | "seen" | "reply_later" | "is_sent_only">[]): string[] {
-  return threads
-    .filter(
-      (t) =>
-        !t.is_sent_only &&
-        t.seen === 0 &&
-        (t.bucket === "imbox" || t.bucket === "screener" || t.reply_later === 1)
-    )
-    .map((t) => t.id);
+export interface NotifyThread {
+  id: string;
+  subject: string;
+  last_from_email: string;
+  last_from_name: string;
 }
 
-function senderLabel(t: Pick<ThreadRow, "last_from_email" | "last_from_name">): string {
-  const name = (t.last_from_name || "").trim();
-  const email = (t.last_from_email || "").trim();
-  return name || email || "Someone";
-}
-
-/** Title / body / deep-link for a batch of due threads (Imbox, Reply Later, Screener). */
-export function pushCopyForThreads(dueThreads: NotifyThread[]): {
-  title: string;
-  body: string;
-  url: string;
-} {
-  const imboxish = dueThreads.filter((t) => t.bucket === "imbox" || t.reply_later === 1);
-  const screener = dueThreads.filter((t) => t.bucket === "screener");
-  const screenerByEmail = new Map<string, NotifyThread>();
-  for (const t of screener) {
-    const key = t.last_from_email.toLowerCase();
-    if (!screenerByEmail.has(key)) screenerByEmail.set(key, t);
-  }
-  const screenerSenders = [...screenerByEmail.values()];
-
-  if (imboxish.length && !screenerSenders.length) {
-    return {
-      title: imboxish.length === 1 ? "New mail" : `${imboxish.length} new messages`,
-      body: imboxish.length === 1 ? "Something new in your Imbox." : "Open heyflare to catch up.",
-      url: `/t/${imboxish[0].id}`,
-    };
-  }
-
-  if (screenerSenders.length && !imboxish.length) {
-    if (screenerSenders.length === 1) {
-      const who = senderLabel(screenerSenders[0]);
-      return {
-        title: "New sender",
-        body: `${who} is waiting in the Screener.`,
-        url: "/screener",
-      };
-    }
-    return {
-      title: `${screenerSenders.length} new senders`,
-      body: "Open heyflare to decide who gets in.",
-      url: "/screener",
-    };
-  }
-
-  // Mixed Imbox + Screener in one sync batch.
-  const primary = imboxish[0] ?? screener[0];
-  const parts: string[] = [];
-  if (imboxish.length) parts.push(imboxish.length === 1 ? "1 in Imbox" : `${imboxish.length} in Imbox`);
-  if (screenerSenders.length) {
-    parts.push(screenerSenders.length === 1 ? "1 in Screener" : `${screenerSenders.length} in Screener`);
-  }
-  return {
-    title: "New mail",
-    body: parts.join(", ") + ".",
-    url: primary.bucket === "screener" ? "/screener" : `/t/${primary.id}`,
-  };
+function senderLabel(t: Pick<NotifyThread, "last_from_email" | "last_from_name">): string {
+  return (t.last_from_name || "").trim() || (t.last_from_email || "").trim() || "Someone";
 }
 
 export async function upsertPushSubscription(
@@ -131,21 +65,6 @@ export async function listPushSubscriptions(env: Env, userId: string): Promise<P
   return (await env.DB.prepare(`SELECT * FROM push_subscriptions WHERE user_id = ?`).bind(userId).all<PushSubRow>()).results;
 }
 
-/** Which of these thread ids have not been notified recently for this user. */
-export async function filterNotifyCooldown(env: Env, userId: string, threadIds: string[]): Promise<string[]> {
-  if (!threadIds.length) return [];
-  const t = now();
-  const out: string[] = [];
-  for (const id of threadIds) {
-    const row = await env.DB.prepare(`SELECT notified_at FROM push_notify_log WHERE user_id = ? AND thread_id = ?`)
-      .bind(userId, id)
-      .first<{ notified_at: number }>();
-    if (row && t - row.notified_at < COOLDOWN_MS) continue;
-    out.push(id);
-  }
-  return out;
-}
-
 export type WebPushMessage = {
   title: string;
   body: string;
@@ -161,7 +80,7 @@ export type WebPushMessage = {
 export async function sendPush(
   env: Env,
   sub: PushSubRow,
-  message: WebPushMessage = { title: "New mail", body: "Something new landed in your Imbox", data: { url: "/" } }
+  message: WebPushMessage = { title: "New mail", body: "Something new landed in your inbox", data: { url: "/" } }
 ): Promise<"ok" | "gone" | "skip" | "error"> {
   const priv = env.VAPID_PRIVATE_KEY;
   const pub = env.VAPID_PUBLIC_KEY;
@@ -176,7 +95,7 @@ export async function sendPush(
           badge: message.badge ?? 0,
           data: message.data ?? { url: "/" },
         },
-        options: { ttl: 60, urgency: "high" },
+        options: { ttl: 86400, urgency: "high" },
       },
       { endpoint: sub.endpoint, expirationTime: null, keys: { p256dh: sub.p256dh, auth: sub.auth } },
       {
@@ -194,78 +113,65 @@ export async function sendPush(
   }
 }
 
-/**
- * One push per subscription when a Gmail account disconnects (revoked token, missing refresh token).
- * Called only on the 'idle' → 'disconnected' transition; opens the Accounts settings tab.
- */
-export async function notifyDisconnected(env: Env, account: { user_id: string; email: string }): Promise<void> {
-  const subs = await listPushSubscriptions(env, account.user_id);
-  for (const sub of subs) {
-    const r = await sendPush(env, sub, {
-      title: "Gmail disconnected",
-      body: `${account.email} needs to be reconnected to keep syncing.`,
-      data: { url: "/settings/accounts" },
-    });
-    if (r === "gone") await deletePushSubscription(env, account.user_id, sub.endpoint);
-  }
-}
-
-/**
- * Unseen Imbox + Screener counts for the home-screen badge (PWA Badging API).
- * Scoped to every account the user owns. Reads the trigger-maintained counters
- * (migrations 0023/0024) instead of scanning thread/bundle ranges.
- */
+/** Unread inbox threads across the user's domain mailboxes — the home-screen badge count. */
 export async function appBadgeCount(db: D1Database, userId: string): Promise<number> {
-  const ids = await accountIdsForUser(db, userId);
-  return badgeCount(db, ids);
+  const ids = await domainAccountIds(db, userId);
+  if (!ids.length) return 0;
+  const sc = inClause(ids);
+  const row = await db
+    .prepare(`SELECT COUNT(*) AS n FROM threads WHERE account_id IN ${sc.sql} AND bucket = 'inbox' AND unread = 1 AND is_sent_only = 0 AND merged_into IS NULL`)
+    .bind(...sc.params)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+/** Push a message to every one of the user's subscriptions; dead endpoints are dropped. */
+async function pushAll(env: Env, userId: string, message: WebPushMessage): Promise<number> {
+  const subs = await listPushSubscriptions(env, userId);
+  let sent = 0;
+  for (const sub of subs) {
+    const r = await sendPush(env, sub, message);
+    if (r === "gone") await deletePushSubscription(env, userId, sub.endpoint);
+    else if (r === "ok") sent++;
+  }
+  return sent;
 }
 
 /**
- * After ingest: notify the account owner about newly arrived Imbox / Reply Later / Screener threads.
- * Dedupes per thread + cooldown; drops gone Web Push subscriptions.
+ * After ingest: notify the mailbox owner about threads that got an incoming message and ended up
+ * unread in the inbox — new threads and replies alike. No cooldown: every delivery notifies once.
+ * title = sender name or email; body = `<subject> · <domain>`; several at once collapse to one push.
  */
-export async function notifyNewMail(
-  env: Env,
-  userId: string,
-  threads: NotifyThread[]
-): Promise<{ attempted: number; notified_threads: number; skipped: number }> {
-  const candidates = threadsToNotify(threads);
-  const due = await filterNotifyCooldown(env, userId, candidates);
-  if (!due.length) return { attempted: 0, notified_threads: 0, skipped: candidates.length };
-
+export async function notifyNewMail(env: Env, userId: string, threads: NotifyThread[], domain: string): Promise<{ attempted: number; notified_threads: number }> {
+  if (!threads.length) return { attempted: 0, notified_threads: 0 };
   const subs = await listPushSubscriptions(env, userId);
-  if (!subs.length) return { attempted: 0, notified_threads: 0, skipped: due.length };
+  if (!subs.length) return { attempted: 0, notified_threads: 0 };
 
-  const dueSet = new Set(due);
-  const dueThreads = threads.filter((t) => dueSet.has(t.id));
-  const { title, body, url } = pushCopyForThreads(dueThreads);
-  const badge = await appBadgeCount(env.DB, userId).catch(() => due.length);
-  const pushMessage: WebPushMessage = {
-    title,
-    body,
-    badge,
-    data: { url, badge: String(badge) },
-  };
+  const first = threads[0];
+  const title = threads.length === 1 ? senderLabel(first) : `${threads.length} new messages`;
+  const body = threads.length === 1 ? `${first.subject || "(no subject)"} · ${domain}` : threads.map((t) => senderLabel(t)).join(", ");
+  const badge = await appBadgeCount(env.DB, userId).catch(() => 0);
+  const message: WebPushMessage = { title, body, badge, data: { url: `/t/${first.id}`, badge: String(badge) } };
 
   let attempted = 0;
   for (const sub of subs) {
-    const r = await sendPush(env, sub, pushMessage);
+    const r = await sendPush(env, sub, message);
     if (r === "gone") {
-      await env.DB.prepare(`DELETE FROM push_subscriptions WHERE id = ?`).bind(sub.id).run();
+      await deletePushSubscription(env, userId, sub.endpoint);
       continue;
     }
     if (r === "ok") attempted++;
   }
-
-  const t = now();
-  for (const threadId of due) {
-    await env.DB.prepare(
-      `INSERT INTO push_notify_log (user_id, thread_id, notified_at) VALUES (?, ?, ?)
-       ON CONFLICT(user_id, thread_id) DO UPDATE SET notified_at = excluded.notified_at`
-    )
-      .bind(userId, threadId, t)
-      .run();
-  }
-  return { attempted, notified_threads: due.length, skipped: candidates.length - due.length };
+  return { attempted, notified_threads: threads.length };
 }
 
+/** A scheduled send failed: one push pointing at the Drafts list. */
+export async function notifySendFailed(env: Env, userId: string, subject: string): Promise<void> {
+  const badge = await appBadgeCount(env.DB, userId).catch(() => 0);
+  await pushAll(env, userId, {
+    title: `Couldn't send “${(subject || "(no subject)").slice(0, 120)}”`,
+    body: "The scheduled message is in Drafts.",
+    badge,
+    data: { url: "/drafts", badge: String(badge) },
+  });
+}

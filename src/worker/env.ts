@@ -6,8 +6,6 @@ export interface Env {
   /** Public origin, e.g. https://mail.example.com. Optional: falls back to the request origin. */
   APP_URL?: string;
   APP_NAME: string;
-  GOOGLE_CLIENT_ID?: string;
-  GOOGLE_CLIENT_SECRET?: string;
   SESSION_SECRET?: string;
   /** Cloudflare API token (Zone:Read, Email Routing Settings:Edit, Email Routing Rules:Edit) for automatic domain setup. */
   CF_API_TOKEN?: string;
@@ -18,33 +16,27 @@ export interface Env {
   RESEND_API_KEY?: string;
   /** Cloudflare Email Sending binding (`send_email`), when enabled on the account. */
   EMAIL?: { send(msg: any): Promise<any> };
-  /** Workers AI binding — spam triage (Clef). */
+  /** Workers AI binding — inbound triage (Clef). */
   AI?: Ai;
-  /** Per-account sync coordinator (Phase 2). */
-  SYNC_ACTOR?: DurableObjectNamespace<import("./sync-actor").SyncActor>;
-  /** Scheduled sends + bubble-ups as one-shot Workflow instances. */
+  /** Scheduled sends as one-shot Workflow instances. */
   TIMERS?: Workflow<import("./timers").TimerParams>;
-  /** Shared secret for Pub/Sub push verification (`?token=` or Bearer). */
-  PUBSUB_VERIFICATION_TOKEN?: string;
-  /** Gmail users.watch topic, e.g. `projects/my-proj/topics/heyflare-mail`. */
-  GMAIL_PUBSUB_TOPIC?: string;
   /** Web Push VAPID keys. Public = base64url uncompressed P-256; private = JWK `d` (scripts/gen-vapid.mjs). */
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;
   VAPID_SUBJECT?: string;
-  /** Large domain-mail attachment blobs (Phase 6). */
+  /** Large attachment blobs and stored draft attachments. */
   ATTACHMENTS?: R2Bucket;
 }
 
 export type Variables = {
   user: UserRow;
-  /** All accounts the user owns, joined into the auth query and stashed by `requireUser` (see auth.ts). */
+  /** All domain mailboxes the user owns, joined into the auth query and stashed by `requireUser` (see auth.ts). */
   accounts?: AccountRow[];
-  /** Primary account: the specific one when `X-Account-Id` names one, else the user's first account. Null only when the user has no accounts (routes then 400). */
+  /** Primary mailbox: the one `?mailbox=` names, else the user's first domain mailbox. Null when the user has none. */
   account: AccountRow | null;
-  /** Account ids in scope for list/count queries: `[id]` for a specific account, all of the user's ids for unified scope. */
+  /** Mailbox ids in scope for list/count queries: `[id]` for `?mailbox=`, a domain's ids for `?domain=`, all for unified scope. */
   accountIds: string[];
-  /** Every account id the user owns, regardless of the requested scope (ownership checks for cross-account labels). */
+  /** Every domain mailbox id the user owns (ownership checks). Gmail accounts are never in scope. */
   allAccountIds: string[];
 };
 

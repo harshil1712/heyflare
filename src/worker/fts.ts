@@ -1,6 +1,6 @@
 // FTS5 mail search (trigram) + batched backfill for lived-in databases.
 import type { ThreadRow } from "./db";
-import { runBatch } from "./db";
+import { runBatch, inClause } from "./db";
 
 const BATCH = 80;
 /** Trigram needs ≥3 chars; shorter / non-letter queries fall back to LIKE. */
@@ -96,8 +96,8 @@ async function searchFts(
 ): Promise<ThreadSearchHit[]> {
   if (!accountIds.length) return [];
   const match = toFtsMatch(query);
-  const placeholders = accountIds.map(() => "?").join(",");
-  const scope = `t.account_id IN (${placeholders}) AND t.merged_into IS NULL AND t.bucket <> 'trash'`;
+  const inc = inClause(accountIds);
+  const scope = `t.account_id IN ${inc.sql} AND t.merged_into IS NULL AND t.bucket <> 'trash' AND t.bucket <> 'spam'`;
   // UNION thread-side + message-side hits; bm25 lower = better; pick best rank per thread.
   const rows = await db
     .prepare(
@@ -121,7 +121,7 @@ async function searchFts(
        ORDER BY MIN(h.source) ASC, MIN(h.rank) ASC, t.last_message_at DESC
        LIMIT ? OFFSET ?`
     )
-    .bind(match, ...accountIds, match, ...accountIds, limit, offset)
+    .bind(match, ...inc.params, match, ...inc.params, limit, offset)
     .all<ThreadRow & { rank: number; highlight: string | null }>();
 
   return rows.results.map(({ rank, highlight, ...thread }) => ({
@@ -140,13 +140,14 @@ async function searchLike(
 ): Promise<ThreadSearchHit[]> {
   if (!accountIds.length) return [];
   const like = `%${query}%`;
-  const placeholders = accountIds.map(() => "?").join(",");
+  const inc = inClause(accountIds);
   const rows = await db
     .prepare(
       `SELECT t.* FROM threads t
-       WHERE t.account_id IN (${placeholders})
+       WHERE t.account_id IN ${inc.sql}
          AND t.merged_into IS NULL
          AND t.bucket <> 'trash'
+         AND t.bucket <> 'spam'
          AND (
            t.subject LIKE ? OR t.custom_subject LIKE ? OR t.snippet LIKE ? OR t.participants_json LIKE ? OR t.note LIKE ?
            OR EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND (m.text_body LIKE ? OR m.from_email LIKE ? OR m.subject LIKE ?))
@@ -154,7 +155,7 @@ async function searchLike(
        ORDER BY t.last_message_at DESC
        LIMIT ? OFFSET ?`
     )
-    .bind(...accountIds, like, like, like, like, like, like, like, like, limit, offset)
+    .bind(...inc.params, like, like, like, like, like, like, like, like, limit, offset)
     .all<ThreadRow>();
   return rows.results.map((thread, i) => ({ thread, rank: i, highlight: null }));
 }

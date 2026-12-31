@@ -1,28 +1,20 @@
 import { Hono } from "hono";
 import type { AppEnv, Env } from "./env";
-import { requireUser, requireAccount, getSessionUser } from "./auth";
-import { processBubbleUps } from "./sync";
+import { requireUser, scopeMailboxes, getSessionUser } from "./auth";
 import { processScheduledSends } from "./send";
 import authRoutes from "./routes/auth";
 import meRoutes from "./routes/me";
-import accountRoutes from "./routes/accounts";
+import mailboxRoutes from "./routes/mailboxes";
 import mailRoutes from "./routes/mail";
-import screenerRoutes from "./routes/screener";
 import contactRoutes from "./routes/contacts";
 import labelRoutes from "./routes/labels";
 import composeRoutes from "./routes/compose";
-import bundleRoutes from "./routes/bundles";
 import domainRoutes from "./routes/domains";
+import pushRoutes from "./routes/push";
 import { handleInboundEmail } from "./inbound";
 import { ensureMigrations } from "./migrations";
 import { VERSION, COMMIT, BUILT_AT } from "@shared/version";
-import pubsubRoutes from "./routes/pubsub";
-import { sweepGmailWatches } from "./pubsub";
-import tokensRoutes from "./routes/tokens";
-import pushRoutes from "./routes/push";
-import { handleMcpRequest } from "./mcp";
 
-export { SyncActor } from "./sync-actor";
 export { TimerWorkflow } from "./timers";
 
 const app = new Hono<AppEnv>();
@@ -33,45 +25,28 @@ app.onError((err, c) => {
 });
 
 app.route("/auth", authRoutes);
-app.route("/pubsub", pubsubRoutes);
-
-// MCP (bearer tokens) — mounted before /api so it stays session-cookie-free.
-app.all("/mcp", async (c) => {
-  await ensureMigrations(c.env);
-  return handleMcpRequest(c.env, c.req.raw);
-});
-app.all("/mcp/*", async (c) => {
-  await ensureMigrations(c.env);
-  return handleMcpRequest(c.env, c.req.raw);
-});
 
 const api = new Hono<AppEnv>();
-// Anonymous GET /api/me -> { user: null, registration_open } (used by the register page)
+// Anonymous GET /api/me -> { user: null, setup_required } (used by the register page)
 api.get("/me", async (c, next) => {
   const user = await getSessionUser(c);
   if (user) return next();
   const n = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM users`).first<{ n: number }>();
-  return c.json({ user: null, accounts: [], setup_required: (n?.n ?? 0) === 0, google_configured: !!(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET) });
+  return c.json({ user: null, mailboxes: [], domains: [], labels: [], setup_required: (n?.n ?? 0) === 0 });
 });
 // What this deployment is running (used by the update check).
 api.get("/version", (c) => c.json({ version: VERSION, commit: COMMIT, built_at: BUILT_AT, latest: null }));
 api.use("*", requireUser);
 api.route("/me", meRoutes);
-api.route("/accounts", accountRoutes);
+api.route("/mailboxes", mailboxRoutes);
 api.route("/domains", domainRoutes);
-api.route("/tokens", tokensRoutes);
 api.route("/push", pushRoutes);
 
-
 const scoped = new Hono<AppEnv>();
-for (const p of ["/counts", "/imbox", "/threads", "/threads/*", "/feed", "/search", "/messages/*", "/files", "/screener", "/screener/*", "/contacts", "/contacts/*", "/labels", "/labels/*", "/drafts", "/drafts/*", "/send", "/send/*", "/bundles", "/bundles/*", "/power-through", "/power-through/*"]) {
-  scoped.use(p, requireAccount);
-}
-scoped.route("/", mailRoutes); // counts, imbox, threads, feed, search, messages/*/attachments, files
-scoped.route("/screener", screenerRoutes);
+scoped.use("*", scopeMailboxes);
+scoped.route("/", mailRoutes); // threads, counts, search, attachments
 scoped.route("/contacts", contactRoutes);
 scoped.route("/labels", labelRoutes);
-scoped.route("/bundles", bundleRoutes);
 scoped.route("/", composeRoutes); // drafts, send
 api.route("/", scoped);
 
@@ -84,42 +59,27 @@ app.all("*", async (c) => {
 });
 
 // ── Cron dispatch ─────────────────────────────────────────────────────────────────────────────
-// One daily trigger ("0 4 * * *", wrangler.jsonc): retention plus backstops. Scheduled sends and
-// bubble-ups fire as Workflow timers; Gmail watch renewal is a SyncActor alarm; missed Pub/Sub
-// pushes are caught on app activity (GET /counts). The sweep re-arms any alarms missed on deploy.
+// One daily trigger ("0 4 * * *", wrangler.jsonc): the retention sweep plus the scheduled-send
+// backstop. Sends themselves fire as one-shot Workflow timers (TIMERS binding).
 
 /** The cron subsystems, injectable so tests can spy on the dispatch. */
 export interface CronSubsystems {
-  bubbleUps: (db: Env["DB"]) => Promise<unknown>;
   scheduledSends: (env: Env) => Promise<unknown>;
-  watchSweep: (env: Env) => Promise<unknown>;
   retention: (env: Env) => Promise<unknown>;
 }
 
 export const cronSubsystems: CronSubsystems = {
-  bubbleUps: (db) => processBubbleUps(db),
   scheduledSends: (env) => processScheduledSends(env),
-  watchSweep: (env) => sweepGmailWatches(env),
   // Lazy-loaded as before — the retention code only lands in the isolate when a tick needs it.
   retention: (env) => import("./blobs").then((m) => m.sweepRetention(env)),
 };
 
-/** Daily run: backstops for the event-driven timers/alarms, plus the retention sweep. */
+/** Daily run: scheduled-send backstop plus the Trash/Spam retention sweep. */
 export async function runCron(env: Env, systems: CronSubsystems = cronSubsystems) {
   try {
     await systems.scheduledSends(env);
   } catch (e) {
     console.error("scheduled sends failed", e);
-  }
-  try {
-    await systems.bubbleUps(env.DB);
-  } catch (e) {
-    console.error("bubble up failed", e);
-  }
-  try {
-    await systems.watchSweep(env);
-  } catch (e) {
-    console.error("gmail watch sweep failed", e);
   }
   try {
     await systems.retention(env);
@@ -132,7 +92,7 @@ export default {
   fetch: async (request: Request, env: Env, ctx: ExecutionContext) => {
     const { pathname } = new URL(request.url);
     // Static assets never need the database; everything else gets a migrated schema first (cached after the first call).
-    if (pathname.startsWith("/api/") || pathname.startsWith("/auth/") || pathname.startsWith("/pubsub/") || pathname.startsWith("/mcp")) {
+    if (pathname.startsWith("/api/") || pathname.startsWith("/auth/")) {
       try {
         await ensureMigrations(env);
       } catch (e) {

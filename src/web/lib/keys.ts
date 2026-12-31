@@ -18,7 +18,12 @@ export function useKeys(map: KeyMap, enabled = true) {
     if (!enabled) return;
     const fn = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      // All shortcuts pause while a dialog, sheet or popover is open.
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper] > *')) return;
       if (isTyping(e) && e.key !== "Escape") return;
+      const el = e.target as HTMLElement | null;
+      // Don't swallow Enter/Space that a focused button or link needs for its own activation.
+      if ((e.key === "Enter" || e.key === " ") && el?.closest?.('button, a, [role="button"], [role="link"], [role="menuitem"], [role="checkbox"]')) return;
       const h = ref.current[e.key];
       if (h) {
         e.preventDefault();

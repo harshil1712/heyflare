@@ -1,5 +1,3 @@
-import { installConnectInterceptor } from "./lib/connect";
-import { installBuildWatcher } from "./lib/update";
 import { registerServiceWorker } from "./lib/push";
 import { installSwMessageListener } from "./lib/sw-events";
 import React from "react";
@@ -24,7 +22,5 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
     </QueryClientProvider>
   </React.StrictMode>,
 );
-installConnectInterceptor();
-installBuildWatcher();
 installSwMessageListener(queryClient);
 void registerServiceWorker();

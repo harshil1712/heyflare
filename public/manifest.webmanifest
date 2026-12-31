@@ -1,12 +1,12 @@
 {
   "name": "heyflare",
   "short_name": "heyflare",
-  "description": "Email that stays out of the way.",
+  "description": "One calm inbox for every domain you own.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "background_color": "#ffffff",
-  "theme_color": "#000000",
+  "theme_color": "#121417",
   "orientation": "any",
   "icons": [
     {

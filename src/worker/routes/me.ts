@@ -1,21 +1,24 @@
 import { Hono, type Context } from "hono";
 import type { AppEnv } from "../env";
 import type { AccountRow, UserRow } from "../db";
-import { now, toAccount, toUser, safeJson } from "../db";
+import { now, toMailbox, toUser, safeJson } from "../db";
 import { hashPassword, verifyPassword } from "../auth";
 import { generateSecret, otpauthUrl, verifyTotp, generateRecoveryCodes, hashRecoveryCode, matchRecoveryCode } from "../totp";
-import type { UserSettings } from "@shared/types";
+import type { PasswordChangeBody, RecoveryCodesResponse, TwoFactorCodeBody, TwoFactorDisableBody, TwoFactorSetupResponse, TwoFactorStatus, UserSettings } from "@shared/types";
 
 const me = new Hono<AppEnv>();
 
 me.get("/", async (c) => {
   const user = c.get("user");
-  const accounts = await c.env.DB.prepare(`SELECT * FROM accounts WHERE user_id = ? ORDER BY created_at ASC`).bind(user.id).all<AccountRow>();
+  const mailboxes = (c.get("accounts") ?? []) as AccountRow[];
+  const domains = await c.env.DB.prepare(`SELECT id, name FROM domains WHERE user_id = ? ORDER BY created_at ASC`).bind(user.id).all<{ id: string; name: string }>();
+  const labels = await c.env.DB.prepare(`SELECT * FROM labels WHERE user_id = ? ORDER BY position ASC, name ASC`).bind(user.id).all<any>();
   return c.json({
     user: toUser(user),
-    accounts: accounts.results.map(toAccount),
+    mailboxes: mailboxes.map(toMailbox),
+    domains: domains.results,
+    labels: labels.results.map((l: any) => ({ id: l.id, name: l.name, description: l.description, position: l.position })),
     setup_required: false,
-    google_configured: !!(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET),
   });
 });
 
@@ -31,7 +34,7 @@ me.patch("/", async (c) => {
 
 me.post("/password", async (c) => {
   const user = c.get("user");
-  const body = await c.req.json<{ current?: string; next?: string }>().catch(() => ({}) as any);
+  const body = await c.req.json<PasswordChangeBody>().catch(() => ({}) as any);
   if (!(await verifyPassword(body.current ?? "", user.password_hash))) return c.json({ error: "invalid_credentials" }, 401);
   if ((body.next ?? "").length < 8) return c.json({ error: "password_too_short" }, 400);
   await c.env.DB.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).bind(await hashPassword(body.next!), user.id).run();
@@ -63,7 +66,8 @@ async function checkSecondFactor(db: D1Database, u: UserRow, code: string): Prom
 
 me.get("/2fa", async (c) => {
   const u = await freshUser(c);
-  return c.json({ enabled: !!u.totp_enabled, recovery_left: u.totp_enabled ? recoveryList(u).length : 0 });
+  const out: TwoFactorStatus = { enabled: !!u.totp_enabled, recovery_left: u.totp_enabled ? recoveryList(u).length : 0 };
+  return c.json(out);
 });
 
 me.post("/2fa/setup", async (c) => {
@@ -71,35 +75,38 @@ me.post("/2fa/setup", async (c) => {
   if (u.totp_enabled) return c.json({ error: "already_enabled" }, 400);
   const secret = generateSecret();
   await c.env.DB.prepare(`UPDATE users SET totp_secret = ?, totp_enabled = 0 WHERE id = ?`).bind(secret, u.id).run();
-  return c.json({ secret, otpauth_url: otpauthUrl(u.email, secret) });
+  const out: TwoFactorSetupResponse = { secret, otpauth_url: otpauthUrl(u.email, secret) };
+  return c.json(out);
 });
 
 me.post("/2fa/enable", async (c) => {
   const u = await freshUser(c);
-  const body = await c.req.json<{ code?: string }>().catch(() => ({}) as any);
+  const body = await c.req.json<TwoFactorCodeBody>().catch(() => ({}) as any);
   if (u.totp_enabled) return c.json({ error: "already_enabled" }, 400);
   if (!u.totp_secret) return c.json({ error: "setup_first" }, 400);
   if (!(await verifyTotp(u.totp_secret, body.code ?? ""))) return c.json({ error: "invalid_code" }, 400);
   const codes = generateRecoveryCodes();
   const hashed = await Promise.all(codes.map((x) => hashRecoveryCode(x)));
   await c.env.DB.prepare(`UPDATE users SET totp_enabled = 1, recovery_codes_json = ? WHERE id = ?`).bind(JSON.stringify(hashed), u.id).run();
-  return c.json({ ok: true, recovery_codes: codes });
+  const out: RecoveryCodesResponse = { ok: true, recovery_codes: codes };
+  return c.json(out);
 });
 
 me.post("/2fa/recovery-codes", async (c) => {
   const u = await freshUser(c);
-  const body = await c.req.json<{ code?: string }>().catch(() => ({}) as any);
+  const body = await c.req.json<TwoFactorCodeBody>().catch(() => ({}) as any);
   if (!u.totp_enabled || !u.totp_secret) return c.json({ error: "not_enabled" }, 400);
   if (!(await verifyTotp(u.totp_secret, body.code ?? ""))) return c.json({ error: "invalid_code" }, 400);
   const codes = generateRecoveryCodes();
   const hashed = await Promise.all(codes.map((x) => hashRecoveryCode(x)));
   await c.env.DB.prepare(`UPDATE users SET recovery_codes_json = ? WHERE id = ?`).bind(JSON.stringify(hashed), u.id).run();
-  return c.json({ ok: true, recovery_codes: codes });
+  const out: RecoveryCodesResponse = { ok: true, recovery_codes: codes };
+  return c.json(out);
 });
 
 me.post("/2fa/disable", async (c) => {
   const u = await freshUser(c);
-  const body = await c.req.json<{ password?: string; code?: string }>().catch(() => ({}) as any);
+  const body = await c.req.json<TwoFactorDisableBody>().catch(() => ({}) as any);
   if (!(await verifyPassword(body.password ?? "", u.password_hash))) return c.json({ error: "invalid_credentials" }, 401);
   if (u.totp_enabled && !(await checkSecondFactor(c.env.DB, u, body.code ?? ""))) return c.json({ error: "invalid_code" }, 400);
   await c.env.DB.prepare(`UPDATE users SET totp_secret = NULL, totp_enabled = 0, recovery_codes_json = '[]' WHERE id = ?`).bind(u.id).run();

@@ -3,7 +3,7 @@ import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { api } from "../api";
-import { useAccount } from "../context/AccountContext";
+import { useMe } from "../api";
 import { AuthLayout } from "./AuthLayout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -21,7 +21,9 @@ export default function Login() {
   const nav = useNavigate();
   const qc = useQueryClient();
   const [sp] = useSearchParams();
-  const { setupRequired, loading } = useAccount();
+  const me = useMe();
+  const loading = me.isLoading;
+  const setupRequired = !!me.data?.setup_required;
   if (!loading && setupRequired) return <Navigate to="/setup" replace />;
 
   const finish = async () => {
@@ -105,7 +107,7 @@ export default function Login() {
   }
 
   return (
-    <AuthLayout title="Log in" subtitle="Welcome back to your Imbox.">
+    <AuthLayout title="Log in" subtitle="Welcome back.">
       <form onSubmit={submit} className="space-y-4">
         <div className="grid gap-1.5">
           <Label htmlFor="email">Email</Label>

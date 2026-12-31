@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import type { AppEnv, Env } from "../env";
 import type { AccountRow, DomainRow } from "../db";
-import { uid, now, safeJson, toAccount } from "../db";
+import { uid, now, safeJson, toMailbox } from "../db";
 import type { Domain, DnsRecord } from "@shared/types";
 import {
   cfConfigured,
@@ -12,6 +12,10 @@ import {
   getCatchAll,
   setCatchAllToWorker,
   catchAllTargetsWorker,
+  listRules,
+  ruleMatchesAddress,
+  ruleTargetsWorker,
+  createLiteralRule,
   lookupMx,
   isCloudflareMx,
   defaultRoutingDns,
@@ -23,7 +27,7 @@ const domains = new Hono<AppEnv>();
 const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const LOCAL_RE = /^[a-z0-9._+-]{1,64}$/;
 
-const workerName = (env: Env) => env.WORKER_NAME || "hey-far-hn";
+const workerName = (env: Env) => env.WORKER_NAME || "heyflare";
 
 function sendingMode(env: Env): Domain["sending"] {
   if (env.EMAIL && typeof env.EMAIL.send === "function") return "cloudflare";
@@ -66,7 +70,7 @@ async function toDomain(env: Env, d: DomainRow): Promise<Domain> {
     error: d.error,
     dns: safeJson<DnsRecord[]>(d.dns_json, []),
     instructions: instructionsFor(env, d),
-    mailboxes: mailboxes.map(toAccount),
+    mailboxes: mailboxes.map(toMailbox),
     created_at: d.created_at,
   };
 }
@@ -75,11 +79,24 @@ async function ownDomain(c: Context<AppEnv>, id: string): Promise<DomainRow | nu
   return (await c.env.DB.prepare(`SELECT * FROM domains WHERE id = ? AND user_id = ?`).bind(id, c.get("user").id).first<DomainRow>()) ?? null;
 }
 
+/** Where an enabled non-worker catch-all sends its mail, for the takeover warning. */
+function catchAllTargetLabel(rule: { actions: { type: string; value?: string[] }[] } | null): string {
+  const a = rule?.actions?.[0];
+  if (!a) return "somewhere else";
+  if (a.type === "forward") return `forwarding to ${(a.value ?? []).join(", ") || "another address"}`;
+  if (a.type === "worker") return `the ${(a.value ?? [])[0] ?? "another"} Worker`;
+  return `the "${a.type}" action`;
+}
+
 /**
  * With CF_API_TOKEN: find the zone, enable Email Routing, point the catch-all at this Worker.
- * Mutates `d` in place (status/routing/zone_id/dns_json/error) and persists it.
+ * An *enabled* catch-all that already routes somewhere else is left alone unless the caller
+ * explicitly asked to take it over (`take_over_catch_all`).
+ * Mutates `d` in place (status/routing/zone_id/dns_json/error) and persists it. Returns a
+ * `notice` worth showing when the catch-all points elsewhere but mail still reaches us
+ * through per-address rules.
  */
-async function configureWithCloudflare(env: Env, d: DomainRow): Promise<void> {
+async function configureWithCloudflare(env: Env, d: DomainRow, opts: { takeOverCatchAll?: boolean } = {}): Promise<string | null> {
   const db = env.DB;
   const name = workerName(env);
   try {
@@ -90,13 +107,37 @@ async function configureWithCloudflare(env: Env, d: DomainRow): Promise<void> {
     d.zone_id = zone.id;
     let settings = await getRoutingSettings(env, zone.id);
     if (!settings.enabled) settings = await enableRouting(env, zone.id);
-    let rule = null;
-    try {
-      rule = await getCatchAll(env, zone.id);
-    } catch {
-      rule = null;
+    // A failed read must not look like "no catch-all" — that would overwrite a rule we never saw.
+    let rule = await getCatchAll(env, zone.id);
+    if (!catchAllTargetsWorker(rule, name)) {
+      // A disabled catch-all, or one set to "drop", is fine to replace. An enabled rule pointing
+      // at another destination is not — unless the requester explicitly confirmed the takeover.
+      const foreign = rule?.enabled && !rule.actions.every((a) => a.type === "drop");
+      if (foreign && !opts.takeOverCatchAll) {
+        try {
+          d.dns_json = JSON.stringify(await routingDns(env, zone.id));
+        } catch {
+          d.dns_json = JSON.stringify(defaultRoutingDns(d.name));
+        }
+        // Mail can still reach us: an enabled address-specific rule for this Worker is a
+        // working setup, so the domain is active and the note is only a notice.
+        let delivers = false;
+        try {
+          const rules = await listRules(env, zone.id);
+          delivers = rules.some((r) => r.enabled && r.matchers.some((m) => m.type === "literal") && ruleTargetsWorker(r, name));
+        } catch {
+          delivers = false;
+        }
+        const note = `The catch-all for ${d.name} goes to ${catchAllTargetLabel(rule)} — confirm takeover to point it at ${name}, or add addresses with their own rules.`;
+        d.routing = delivers ? "enabled" : "unconfigured";
+        d.status = delivers ? "active" : "pending";
+        d.error = delivers ? null : `Email Routing is on, but ${note.charAt(0).toLowerCase()}${note.slice(1)}`;
+        d.updated_at = now();
+        await db.prepare(`UPDATE domains SET zone_id = ?, status = ?, routing = ?, error = ?, dns_json = ?, updated_at = ? WHERE id = ?`).bind(d.zone_id, d.status, d.routing, d.error, d.dns_json, d.updated_at, d.id).run();
+        return delivers ? note : null;
+      }
+      rule = await setCatchAllToWorker(env, zone.id, name);
     }
-    if (!catchAllTargetsWorker(rule, name)) rule = await setCatchAllToWorker(env, zone.id, name);
     try {
       d.dns_json = JSON.stringify(await routingDns(env, zone.id));
     } catch {
@@ -116,6 +157,7 @@ async function configureWithCloudflare(env: Env, d: DomainRow): Promise<void> {
     .prepare(`UPDATE domains SET zone_id = ?, status = ?, routing = ?, error = ?, dns_json = ?, updated_at = ? WHERE id = ?`)
     .bind(d.zone_id, d.status, d.routing, d.error, d.dns_json, d.updated_at, d.id)
     .run();
+  return null;
 }
 
 domains.get("/", async (c) => {
@@ -127,7 +169,7 @@ domains.get("/", async (c) => {
 
 domains.post("/", async (c) => {
   const db = c.env.DB;
-  const b = await c.req.json<{ name?: string; confirm?: boolean }>().catch(() => ({}) as any);
+  const b = await c.req.json<{ name?: string; confirm?: boolean; take_over_catch_all?: boolean }>().catch(() => ({}) as any);
   const name = String(b.name ?? "").trim().toLowerCase().replace(/\.$/, "");
   if (!DOMAIN_RE.test(name)) return c.json({ error: "invalid_domain" }, 400);
   const existing = await db.prepare(`SELECT id FROM domains WHERE name = ?`).bind(name).first();
@@ -156,15 +198,18 @@ domains.post("/", async (c) => {
     .prepare(`INSERT INTO domains (id, user_id, name, zone_id, status, routing, sending, catch_all_account_id, error, dns_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .bind(d.id, d.user_id, d.name, d.zone_id, d.status, d.routing, d.sending, d.catch_all_account_id, d.error, d.dns_json, d.created_at, d.updated_at)
     .run();
-  if (cfConfigured(c.env)) await configureWithCloudflare(c.env, d);
-  return c.json(await toDomain(c.env, d));
+  let notice: string | null = null;
+  if (cfConfigured(c.env)) notice = await configureWithCloudflare(c.env, d, { takeOverCatchAll: b.take_over_catch_all === true });
+  return c.json({ ...(await toDomain(c.env, d)), notice });
 });
 
 domains.post("/:id/verify", async (c) => {
   const d = await ownDomain(c, c.req.param("id"));
   if (!d) return c.json({ error: "not_found" }, 404);
+  const b = await c.req.json<{ take_over_catch_all?: boolean }>().catch(() => ({}) as any);
+  let notice: string | null = null;
   if (cfConfigured(c.env)) {
-    await configureWithCloudflare(c.env, d);
+    notice = await configureWithCloudflare(c.env, d, { takeOverCatchAll: b.take_over_catch_all === true });
   } else {
     // Manual mode: infer from public DNS only.
     const mx = await lookupMx(d.name);
@@ -175,7 +220,7 @@ domains.post("/:id/verify", async (c) => {
     d.updated_at = now();
     await c.env.DB.prepare(`UPDATE domains SET status = ?, routing = ?, error = ?, updated_at = ? WHERE id = ?`).bind(d.status, d.routing, d.error, d.updated_at, d.id).run();
   }
-  return c.json(await toDomain(c.env, d));
+  return c.json({ ...(await toDomain(c.env, d)), notice });
 });
 
 domains.patch("/:id", async (c) => {
@@ -217,26 +262,50 @@ domains.post("/:id/mailboxes", async (c) => {
   const t = now();
   await db
     .prepare(
-      `INSERT INTO accounts (id, user_id, provider, email, display_name, access_token, refresh_token, token_expires_at, history_id, initial_sync_done, initial_sync_page_token, initial_sync_count, sync_status, sync_error, last_synced_at, signature, cover_art, created_at, domain_id)
-       VALUES (?, ?, 'domain', ?, ?, NULL, NULL, NULL, NULL, 1, NULL, 0, 'idle', NULL, ?, '', '', ?, ?)`
+      `INSERT INTO accounts (id, user_id, provider, email, display_name, signature, created_at, domain_id)
+       VALUES (?, ?, 'domain', ?, ?, '', ?, ?)`
     )
-    .bind(id, d.user_id, email, String(b.display_name ?? "").trim().slice(0, 100), t, t, d.id)
+    .bind(id, d.user_id, email, String(b.display_name ?? "").trim().slice(0, 100), t, d.id)
     .run();
   if (b.catch_all) await db.prepare(`UPDATE domains SET catch_all_account_id = ?, updated_at = ? WHERE id = ?`).bind(id, t, d.id).run();
   const row = await db.prepare(`SELECT * FROM accounts WHERE id = ?`).bind(id).first<AccountRow>();
-  return c.json(toAccount(row!));
+
+  // When the catch-all doesn't reach this Worker, an address needs its own routing rule.
+  let warning: string | null = null;
+  if (cfConfigured(c.env) && d.zone_id) {
+    const name = workerName(c.env);
+    try {
+      const [rules, catchAll] = await Promise.all([listRules(c.env, d.zone_id), getCatchAll(c.env, d.zone_id).catch(() => null)]);
+      // Cloudflare applies the first matching rule by priority — only that one counts.
+      const matching = rules.filter((r) => r.enabled && ruleMatchesAddress(r, email)).sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0));
+      if (matching.length) {
+        if (!ruleTargetsWorker(matching[0], name)) {
+          warning = `A routing rule for ${email} already sends its mail to ${catchAllTargetLabel(matching[0])}. Mail for this mailbox will not reach heyflare until that rule is changed.`;
+        }
+      } else if (!catchAllTargetsWorker(catchAll, name)) {
+        await createLiteralRule(c.env, d.zone_id, email, name);
+      }
+    } catch (e) {
+      warning = `Mailbox created, but the routing rule for ${email} could not be checked (${(e as Error).message?.slice(0, 200)}). Verify Email Routing in the Cloudflare dashboard.`;
+    }
+  }
+  return c.json({ mailbox: toMailbox(row!), warning });
 });
 
-/** Remove an account and everything under it (shared with DELETE /api/accounts/:id). */
+/** Remove a mailbox and everything under it. */
 export async function deleteAccountData(db: D1Database, accountId: string, opts: { keepAccount?: boolean; env?: import("../env").Env } = {}) {
   if (opts.env?.ATTACHMENTS) {
     const keys = await db.prepare(`SELECT r2_key FROM attachments WHERE account_id = ? AND r2_key IS NOT NULL`).bind(accountId).all<{ r2_key: string }>();
     const { deleteR2Keys } = await import("../blobs");
     await deleteR2Keys(opts.env, keys.results.map((k) => k.r2_key));
+    const draftKeys = await db
+      .prepare(`SELECT da.r2_key FROM draft_attachments da JOIN drafts d ON d.id = da.draft_id WHERE d.account_id = ? AND da.r2_key IS NOT NULL`)
+      .bind(accountId)
+      .all<{ r2_key: string }>();
+    await deleteR2Keys(opts.env, draftKeys.results.map((k) => k.r2_key));
   }
   await db.batch([
-    db.prepare(`DELETE FROM thread_labels WHERE thread_id IN (SELECT id FROM threads WHERE account_id = ?)`).bind(accountId),
-    db.prepare(`DELETE FROM labels WHERE account_id = ?`).bind(accountId),
+    db.prepare(`DELETE FROM draft_attachments WHERE draft_id IN (SELECT id FROM drafts WHERE account_id = ?)`).bind(accountId),
     db.prepare(`DELETE FROM drafts WHERE account_id = ?`).bind(accountId),
     db.prepare(`DELETE FROM attachment_blobs WHERE attachment_id IN (SELECT id FROM attachments WHERE account_id = ?)`).bind(accountId),
     db.prepare(`DELETE FROM attachments WHERE account_id = ?`).bind(accountId),

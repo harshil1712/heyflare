@@ -1,219 +1,78 @@
 # heyflare
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/doable-team/heyflare) [![License: MIT](https://img.shields.io/badge/license-MIT-black)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-black)](LICENSE)
 
-A self-hosted, HEY-style email client that runs entirely on Cloudflare. Connect Gmail accounts and mailboxes on your own
-domains, screen first-time senders, and read a calm, unified Imbox. Single owner, minimal black-and-white UI, tailor-made
-mobile app UI, no external services beyond Google's APIs and Cloudflare.
-
-## Screenshots
-
-| Imbox | Screener |
-|---|---|
-| ![Imbox](docs/screenshots/imbox-v2.png) | ![Screener](docs/screenshots/screener-v2.png) |
-
-| Thread | The Feed |
-|---|---|
-| ![Thread](docs/screenshots/thread-v2.png) | ![Feed](docs/screenshots/feed-v2.png) |
-
-| Paper Trail | Mobile |
-|---|---|
-| ![Paper Trail](docs/screenshots/paper-trail-v2.png) | <img src="docs/screenshots/mobile-imbox-v2.png" width="260" /> <img src="docs/screenshots/mobile-thread-v2.png" width="260" /> |
+A self-hosted, multi-domain email client that runs entirely on Cloudflare. Add the domains you own,
+create addresses on them, and read everything in one calm inbox. Single owner, minimal monochrome UI,
+no external services beyond Cloudflare itself.
 
 ## Features
 
-- **The Screener** — every first-time sender waits for a yes/no. Decide once per person, across all your accounts.
-- **AI spam screen (custom domains)** — Workers AI (Clef) auto-screens clear spam for domain mailboxes; Gmail still uses Google’s filter.
-- **Imbox, The Feed, Paper Trail** — people, newsletters, receipts. "New for you" vs "Previously seen".
-- **Power through new** — the whole "New for you" queue stacked on one page: reply, defer or file each one, `o` to start.
-- **Reply Later, Set Aside, Bubble Up** — trays docked in the Imbox, Focus & Reply mode, snooze with presets.
-- **Bundles** — collapse a chatty sender into one row per batch; read the batch like a feed.
-- **Unified inbox** across every connected account, with per-account glyphs and a From picker in compose.
-- **Gmail** via OAuth (incremental history sync pushed by Pub/Sub plus sync-on-focus; sending through Gmail).
-- **Custom domain mailboxes** — inbound through Cloudflare Email Routing, outbound through Cloudflare Email Sending or Resend.
-- Contacts with Google profile photos, BIMI brand logos, address-book autocomplete, labels, files,
-  notes, merge and rename threads, spy-pixel blocking, keyboard shortcuts, command palette, dark mode, two-factor auth.
+- **One inbox for many domains** — every address on every domain, in a single list, filterable by domain or address.
+- **Sender screening** — mark a sender blocked and their mail goes to spam, on every mailbox you own.
+  Your own addresses can never be blocked.
+- **AI triage** — new mail is classified by Workers AI (Clef 2, running in your own Cloudflare account):
+  spam score ≥ 0.8 files the thread to spam, a priority ≥ 2 marks it "needs attention", and it can pick one
+  of your labels. The subject, sender, snippet, and a slice of the body text go to Workers AI; nothing leaves
+  your account. Turn it off in Settings → Mail.
+- **Labels** — up to 20, each with a description that tells the filter when to apply it.
+- **Compose** — write as any of your addresses, attachments, autosaved drafts, undo send (server-side),
+  and scheduled sending up to a year out.
+- **Web Push** — notifications on desktop, Android, and installed iOS PWAs, with an app badge.
+- Keyboard shortcuts, dark mode, two-factor auth, per-mailbox signatures.
 
 ## Stack
 
-Cloudflare Workers (Hono) + D1 · React 19 + Vite + Tailwind v4 + shadcn/ui · Gmail REST API · postal-mime for inbound mail.
+Cloudflare Workers (Hono) + D1 + R2 + Workers AI + Workflows (send timers) + Email Routing/Sending + Web Push ·
+React 19 + Vite + Tailwind v4 + shadcn/ui · postal-mime parses inbound mail.
 
-## One-click deploy
+## Deploy
 
-Click **Deploy to Cloudflare** above. Cloudflare copies this repo into your GitHub/GitLab account, creates the Worker and a
-D1 database, fills in the database id, builds (`npm run build`) and deploys (`npx wrangler deploy`). The Worker applies its
-own database migrations on the first request, and generates its own encryption secret, so nothing else is needed to boot.
-The flow asks for the two Google OAuth values listed in `.dev.vars.example`; you can leave them empty and add them later.
+1. `npm run build`, then `wrangler deploy` (or connect the repo in the Cloudflare dashboard — build `npm run build`, deploy `npx wrangler deploy`).
+   The Worker applies its own D1 migrations on first request.
+2. Open the worker URL → `/setup` → create the owner login.
+3. **Domains:** add a domain under Settings → Domains. The zone must be on Cloudflare (full setup) —
+   that's how Email Routing can hand the mail to the Worker. With `CF_API_TOKEN` set
+   (Zone → Email Routing → Edit), heyflare enables Email Routing, sets the MX/SPF records, and points the
+   catch-all at the Worker by itself — including a guard that never clobbers an existing catch-all unless
+   you confirm the takeover. Without it, follow the DNS records and routing steps shown in Settings.
+4. **Sending:** uses the `send_email` binding when the account has Cloudflare Email Sending enabled;
+   otherwise set `RESEND_API_KEY` as a fallback.
 
-After the deploy:
-1. Open your `https://<worker>.<account>.workers.dev` URL → you land on `/setup` → create the owner login.
-2. Create the Google OAuth client (section 1 below) using that workers.dev URL (or your custom domain) as the origin and
-   `…/auth/google/callback` as the redirect URI, then add `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in
-   Workers → your Worker → Settings → Variables and Secrets (if you skipped them during the deploy).
-3. Connect Gmail from the sidebar. Optional secrets: `CF_API_TOKEN` (automatic custom-domain setup), `RESEND_API_KEY`.
-4. Want your own hostname? Add a custom domain under Workers → Settings → Domains & Routes (or a `routes` entry in the config).
+### Secrets (`.dev.vars.example`)
 
-### Prefer a fork?
-The button **clones** the repo into your account (Cloudflare's flow can't fork). To keep a link to upstream:
-1. Fork `doable-team/heyflare` on GitHub.
-2. In the Cloudflare dashboard: **Workers & Pages → Create → Import a repository** → pick your fork. Build command `npm run build`, deploy command `npx wrangler deploy`.
-3. Cloudflare provisions the D1 database from `wrangler.jsonc` on first deploy; the app applies migrations itself.
-4. Later, `git pull upstream main` in your fork and push — Workers Builds redeploys.
-
-## Deploy manually
-
-Prerequisites: a Cloudflare account, Node 24 LTS with npm 11, and a Google Cloud project.
-
-### 1. Google OAuth client
-1. https://console.cloud.google.com → create a project.
-2. **APIs & Services → Library**: enable **Gmail API** and **People API**.
-3. **OAuth consent screen**: External; add your Gmail addresses as test users (publish the app later to lift the 7-day
-   refresh-token limit for test users). Scopes: `gmail.modify`, `contacts.other.readonly`, `contacts.readonly`,
-   `directory.readonly`, `openid`, `email`, `profile`.
-4. **Credentials → OAuth client ID → Web application**:
-   - Authorized JavaScript origins: `https://YOUR_HOST`
-   - Authorized redirect URIs: `https://YOUR_HOST/auth/google/callback` and `http://localhost:8787/auth/google/callback`
-
-### 2. Cloudflare
-Use Node.js 24 LTS with npm 11 (also used by CI).
-
-```sh
-git clone https://github.com/doable-team/heyflare && cd heyflare
-npm ci
-npx wrangler login
-npx wrangler d1 create heyflare-db          # copy the database_id
-cp wrangler.jsonc wrangler.local.jsonc      # set database_id, optionally account_id, routes/custom domain, APP_URL var
-npx wrangler secret put GOOGLE_CLIENT_ID     -c wrangler.local.jsonc
-npx wrangler secret put GOOGLE_CLIENT_SECRET -c wrangler.local.jsonc
-npm run deploy:mine
-```
-Migrations apply automatically on the Worker's first request (`npm run db:migrate:mine` is optional and stays compatible,
-it uses the same `d1_migrations` table). The AI-key encryption secret is generated on first use; set a `SESSION_SECRET`
-secret only if you want to control it yourself.
-
-`wrangler.local.jsonc` is git-ignored so your IDs never land in a fork. Use a Workers custom domain (a zone on your account,
-no existing DNS record for the host) or a zone route; or delete `routes` to use the `*.workers.dev` URL.
-
-### 3. First run
-Open your host. You'll be sent to `/setup` to create the single owner login (any email + password). After that `/setup`
-locks and only `/login` works. Then **Connect Gmail** from the sidebar. Turn on two-factor auth in Settings → Security.
-
-## Mac / phone
-
-Use the **installable PWA** (desktop browser or Add to Home Screen on phone — mobile UI under `/m`). Native Expo / Tauri shells were removed.
-
-## Updating
-
-heyflare tells you when a new version is out: an **Update available** row appears at the bottom of the sidebar, and the
-dialog explains what changed and how to get it.
-
-- **Cloned repo** — `git pull && npm run deploy`
-- **Fork + Workers Builds** — merge upstream and push; Cloudflare deploys it.
-
-Your data is never touched: mail, contacts, screener decisions, settings and 2FA live in your D1 database, and
-new database migrations apply themselves on the first request after a deploy. Full details, including rollback:
-[`docs/UPDATING.md`](docs/UPDATING.md).
-
-## How mail flows
-- Connecting Gmail imports **nothing**. It records Gmail's history cursor and only mail that arrives afterwards syncs.
-- Every first-time sender waits in the **Screener**. Decisions are per person and apply across all your accounts.
-- Gmail pushes in near-realtime through Pub/Sub; the app also wakes stale accounts when it is opened (throttled via /counts). Custom-domain
-  mail is pushed in instantly by Email Routing.
-- Sending uses your Gmail account (it appears in Gmail's Sent too), with undo-send and send-later.
-- Contact photos come from the People API (profile + directory) and BIMI logos from DNS; otherwise initials.
-
-## Custom domain mailboxes
-Settings → Domains. The domain must be a zone on your Cloudflare account (full setup).
-- **Inbound**: with a `CF_API_TOKEN` secret (Zone Read, Email Routing Rules Edit, Email Routing Settings Edit) heyflare
-  enables Email Routing and points the catch-all rule at the Worker automatically; without it the UI shows the manual steps.
-  Enabling routing takes over **all** mail for that domain — the app shows the current MX and asks first.
-- **Outbound**: Cloudflare **Email Sending** or **Resend**. Until one is configured, mailboxes receive but can't send,
-  and the composer says so rather than failing silently.
-  - **Cloudflare Email Sending** — needs all three, and the send fails until every one is done:
-    1. Onboard the domain under Email → Email Sending in the dashboard, and verify it.
-    2. Ensure `"send_email": [{ "name": "EMAIL" }]` is in your `wrangler.jsonc` (or `wrangler.local.jsonc`).
-    3. Redeploy, so the binding actually reaches the Worker.
-
-    A send that gets past the binding but is refused reports Cloudflare's own reason — `E_SENDER_DOMAIN_NOT_AVAILABLE`
-    means step 1 is unfinished, `E_RECIPIENT_NOT_ALLOWED` means the domain is still sandboxed to verified recipients.
-  - **Resend** — `wrangler secret put RESEND_API_KEY`, and verify the domain in Resend. No binding, no redeploy needed
-    beyond the secret.
-
-  Cloudflare stamps its own `Message-ID` and rejects any we set, so on that path the sent copy adopts the id Cloudflare
-  returns. Threading headers (`In-Reply-To`, `References`) are sent as normal.
+| Name | Why |
+|---|---|
+| `CF_API_TOKEN` | Automatic Email Routing + DNS setup |
+| `SESSION_SECRET` | Session cookie signing |
+| `RESEND_API_KEY` | Fallback for sending when Email Sending isn't enabled |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | Web Push — `npm run vapid` generates them |
 
 ## Local development
-```sh
-cp .dev.vars.example .dev.vars    # Google creds + SESSION_SECRET
-npm run db:migrate:local
-npm run dev:worker                # worker on :8787 (API, cron, email handler)
-npm run dev                       # vite on :5173 (proxies /api and /auth)
-```
-Inbound mail can be simulated against the local worker: `POST http://localhost:8787/cdn-cgi/handler/email?from=a@b.co&to=you@yourdomain` with a raw RFC 822 body.
-
-### Tests
-
-Money-path tests run inside the Workers runtime via `@cloudflare/vitest-plugin` (real D1 + migrations):
-
-Tests disable remote bindings and opt into explicit Workers AI mocks; they need no Cloudflare credentials and do not run paid inference.
 
 ```sh
-npm test          # vitest run
-npm run check     # TypeScript (app + worker)
+npm ci
+cp .dev.vars.example .dev.vars     # fill in what you need; gitignored
+npm run build
+npx wrangler d1 migrations apply heyflare-db --local -c wrangler.local.jsonc
+npx wrangler dev -c wrangler.local.jsonc --port 8787
 ```
 
-Mail search uses D1 **FTS5** (trigram tokenizer) with `bm25` ranking; queries shorter than 3 characters (or with no letters) fall back to `LIKE`. Empty FTS indexes are backfilled in batches on migrate (`maybeBackfillFts`) so lived-in databases never rely on a single giant `INSERT SELECT`.
+`wrangler.local.jsonc` is the gitignored scratch config — same bindings as `wrangler.jsonc`
+but the AI binding runs locally (no remote/paid calls). Everything else — D1, R2, Workflows,
+`send_email` — is simulated by workerd.
 
-### Gmail Pub/Sub (near-realtime sync)
+Deliver a test message to any configured address:
 
-Primary mail ingest is **Gmail `users.watch` → Cloud Pub/Sub → `POST /pubsub/push`**, coordinated by a per-account `SyncActor` Durable Object. Watch renewal is a SyncActor alarm, missed pushes are caught on app activity, and one daily cron covers the backstops and the retention sweep.
+```sh
+curl -X POST "http://localhost:8787/cdn-cgi/handler/email?from=sender@example.com&to=you@yourdomain.dev" \
+  --data-binary @test.eml
+```
 
-1. In Google Cloud: enable the Gmail API + Pub/Sub API; create a topic (e.g. `heyflare-mail`); grant `gmail-api-push@system.gserviceaccount.com` permission to publish to it.
-2. Create a **push** subscription to `https://YOUR_HOST/pubsub/push?token=YOUR_SECRET`.
-3. Set Worker secrets / `.dev.vars`:
-   - `PUBSUB_VERIFICATION_TOKEN` — same secret as `?token=`
-   - `GMAIL_PUBSUB_TOPIC` — `projects/YOUR_PROJECT/topics/heyflare-mail`
-4. Reconnect Gmail (or wait for the daily sweep) so `users.watch` is registered.
+## Tests
 
-### MCP (agent access)
-
-This fork exposes mail tools over **stateless Streamable HTTP MCP** at `/mcp` (MCP SDK v2 / `2026-07-28`, with the SDK’s built-in 2025 legacy fallback). Auth is bearer API tokens (Settings → Security) — not session cookies. Default tokens are **read-only** (`search_mail`, `list_threads`, `read_thread`, `list_screener`, `find_contact`); mint with write scope for mutating tools. Upstream tracking from here is selective cherry-pick.
-
-Connect clients to `https://YOUR_HOST/mcp` with `Authorization: Bearer hf_…`. Modern clients may send `MCP-Protocol-Version` / `Mcp-Method` headers; older Streamable HTTP clients still work via the dual-era handler.
-
-### Web Push (PWA)
-
-Optional. Generate keys with `node scripts/gen-vapid.mjs`, then set Worker secrets `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and optionally `VAPID_SUBJECT` (e.g. `mailto:you@example.com`).
-
-The web app registers `/sw.js`, exposes an installable `manifest.webmanifest`, and lets you enable notifications under **Settings → Preferences**. New **Imbox** mail and new **Screener** senders notify subscribed browsers; the home-screen badge is unseen Imbox + Screener.
-
-Works on desktop, Android, and **iOS Home Screen PWAs** (Share → Add to Home Screen, then open from the icon). In-Safari tabs on iPhone cannot subscribe — the Preferences toggle explains that.
-
-### Custom-domain spam (Workers AI)
-
-Domain mailboxes have no Gmail spam layer. With the `AI` binding (see `wrangler.jsonc`), inbound mail is classified by **Clef** (`@cf/cloudflare/clef`), replacing Gemma rather than running alongside it. Toggle under Settings → Mail (`aiSpamScreen`, default on). Requires Workers AI usage on your account. Gmail continues to use Google's spam filter.
-
-Clef receives bounded From/Subject/Precedence fields, List-Unsubscribe presence, and the plain-text **body**, with whitespace normalized and a limit of **8,000 characters** (`SPAM_BODY_MAX_CHARS`). The UI snippet is only a fallback when the normalized body is empty. Bodies within the limit are sent in full; longer bodies use their first 8,000 characters and are labeled `Body (truncated)`. Raw MIME, HTML markup, and attachments are not sent. This explicit budget bounds input cost rather than relying on Clef's much larger context window.
-
-Email content is treated as untrusted data, separate from the typed `noul` question. A valid `answers.spam.noul` score **≥ 0.95** means `spam`; scores **≤ 0.05** mean `ham`, and intermediate scores mean `unsure`. Missing, malformed, out-of-range responses, errors, and an eight-second timeout all return `unsure`. The deadline is a delivery policy, not a Clef requirement: classification runs before storage, so a slow response must not keep mail waiting for inference. There is no Gemma fallback, retry, parallel scoring, score storage, or report endpoint.
-
-Only new or pending senders are classified, before ingestion; previously screened senders and duplicate deliveries keep their existing behavior. `spam` still screens out the **sender**, affecting future mail too; `ham` / `unsure` leave the sender pending in the normal Screener flow. This replacement does not add message-level quarantine or undo earlier screening decisions. Disable automatic screening with `aiSpamScreen: false`.
-
-The **0.95** cutoff is an initial policy based on the small public benchmark, not a calibrated probability or proven production error rate. That benchmark used shorter inputs; quality and latency with the expanded body budget have not been re-evaluated against live inference. False positives remain possible, especially with sender-level screening. No schema migration or manual endpoint call is needed; Clef becomes the active classifier after this code is deployed.
-
-### Attachments (R2) and retention
-
-Domain-mail attachment blobs larger than **900 KB** are stored in the `ATTACHMENTS` R2 bucket (`wrangler.jsonc`); D1 keeps an `attachments.r2_key` pointer. Older large blobs still in D1 are **copied to R2 on first read**. Settings → Mail controls Paper Trail / Trash retention (days; `0` = keep forever); a daily cron sweeps eligible threads.
-
-**Honest D1 note:** deleting rows does **not** shrink the D1 database file. Time Travel can recover recent state; a full rebuild/export is the nuclear option if you need a smaller DB.
-
-## Two-factor authentication
-TOTP (Google Authenticator, 1Password, Authy…) with 10 single-use recovery codes. Settings → Security.
-
-## Docs
-- `API.md` — the worker/web API contract.
-- `DESIGN.md` — the design system (Notion-minimal, shadcn, mobile spec).
-- [`docs/UPDATING.md`](docs/UPDATING.md) — what an update changes, how to update, how to roll back.
-
-## License
-MIT © Doable Team
+```sh
+npm run check   # type-check worker + web
+npm test        # vitest against a real (local) D1
+npm run build
+```

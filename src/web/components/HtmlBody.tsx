@@ -6,7 +6,6 @@ import { textToHtml } from "../lib/format";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { openExternalUrl } from "../lib/native";
 
 DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   if (node.tagName === "A") {
@@ -172,7 +171,7 @@ export function HtmlBody({
         }
       }
       ev.preventDefault();
-      openExternalUrl(href);
+      window.open(href, "_blank", "noopener,noreferrer");
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resize, collapseQuotes, usePlain, applyQuotes]);

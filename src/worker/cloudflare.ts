@@ -80,6 +80,50 @@ export function catchAllTargetsWorker(rule: CfCatchAll | null, workerName: strin
   return rule.actions.some((a) => a.type === "worker" && (a.value ?? []).includes(workerName));
 }
 
+export interface CfRule {
+  tag?: string;
+  name?: string;
+  enabled: boolean;
+  matchers: { type: string; field?: string; value?: string }[];
+  actions: { type: string; value?: string[] }[];
+  priority?: number;
+}
+
+/** Every custom routing rule in the zone (paginated). */
+export async function listRules(env: Env, zoneId: string): Promise<CfRule[]> {
+  const out: CfRule[] = [];
+  for (let page = 1; page <= 20; page++) {
+    const part = await cf<CfRule[]>(env, `/zones/${zoneId}/email/routing/rules?per_page=50&page=${page}`);
+    out.push(...part);
+    if (part.length < 50) break;
+  }
+  return out;
+}
+
+/** Does this rule fire for exactly this address? `all` matchers are the catch-all, not an address rule. */
+export function ruleMatchesAddress(rule: CfRule, email: string): boolean {
+  const e = email.toLowerCase();
+  return rule.matchers.some((m) => m.type === "literal" && (m.value ?? "").toLowerCase() === e);
+}
+
+export function ruleTargetsWorker(rule: CfRule, workerName: string): boolean {
+  return rule.actions.some((a) => a.type === "worker" && (a.value ?? []).includes(workerName));
+}
+
+/** A literal `to` rule delivering one address to this Worker. */
+export function createLiteralRule(env: Env, zoneId: string, email: string, workerName: string): Promise<CfRule> {
+  return cf<CfRule>(env, `/zones/${zoneId}/email/routing/rules`, {
+    method: "POST",
+    body: JSON.stringify({
+      name: `heyflare ${email}`,
+      enabled: true,
+      matchers: [{ type: "literal", field: "to", value: email }],
+      actions: [{ type: "worker", value: [workerName] }],
+      priority: 0,
+    }),
+  });
+}
+
 /** Current MX targets for a domain via DNS-over-HTTPS (used to warn before taking over a domain's mail). */
 export async function lookupMx(domain: string): Promise<string[]> {
   try {

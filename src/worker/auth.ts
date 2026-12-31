@@ -179,9 +179,10 @@ export interface SessionContext {
 }
 
 /**
- * Session → user plus every owned account, in a single D1 query. Used by `requireUser` so the per-request
- * auth cost is one round trip; `getSessionUser` above stays the lightweight path for anonymous requests.
- * Accounts come back ordered by `created_at ASC`, same as the old standalone accounts query.
+ * Session → user plus every owned domain mailbox, in a single D1 query. Used by `requireUser` so the
+ * per-request auth cost is one round trip; `getSessionUser` above stays the lightweight path for
+ * anonymous requests. Gmail accounts are deliberately not joined: they stay in the database until
+ * deleted by hand, but the app must never see them.
  */
 export async function getSessionUserWithAccounts(c: Context<AppEnv>): Promise<SessionContext | null> {
   const id = getSessionId(c);
@@ -192,7 +193,7 @@ export async function getSessionUserWithAccounts(c: Context<AppEnv>): Promise<Se
             a.id AS a_id, a.email AS a_email, a.created_at AS a_created_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
-       LEFT JOIN accounts a ON a.user_id = u.id
+       LEFT JOIN accounts a ON a.user_id = u.id AND a.provider = 'domain'
       WHERE s.id = ? AND s.expires_at > ?
       ORDER BY a.created_at ASC`
   )
@@ -220,23 +221,36 @@ export const requireUser: MiddlewareHandler<AppEnv> = async (c, next) => {
 
 
 /**
- * Account scope. `X-Account-Id: <id>` (or `?account=<id>`) narrows to one account; `all` or absent is the
- * unified scope across every account the user owns. An id that doesn't belong to the user falls back to unified.
+ * Mailbox scope. `?mailbox=<id>` narrows to one mailbox, `?domain=<id>` to a domain's mailboxes;
+ * neither means every domain mailbox the user owns. An unknown or foreign id is a 404. A user
+ * with no mailboxes gets an empty scope, not an error — routes return empty results.
  */
-export const requireAccount: MiddlewareHandler<AppEnv> = async (c, next) => {
+export const scopeMailboxes: MiddlewareHandler<AppEnv> = async (c, next) => {
   const user = c.get("user");
-  const wanted = (c.req.header("x-account-id") || c.req.query("account") || "").trim();
   // Accounts were joined into the auth query and stashed by `requireUser` — no second query per request.
   // The fallback query only runs if this middleware is ever mounted without `requireUser` before it.
   let accounts = c.get("accounts");
   if (!accounts) {
-    const all = await c.env.DB.prepare(`SELECT * FROM accounts WHERE user_id = ? ORDER BY created_at ASC`).bind(user.id).all<AccountRow>();
+    const all = await c.env.DB.prepare(`SELECT * FROM accounts WHERE user_id = ? AND provider = 'domain' ORDER BY created_at ASC`).bind(user.id).all<AccountRow>();
     accounts = all.results;
   }
-  if (!accounts.length) return c.json({ error: "no_account" }, 400);
-  const specific = wanted && wanted !== "all" ? accounts.find((a) => a.id === wanted) ?? null : null;
-  c.set("account", specific ?? accounts[0]);
-  c.set("accountIds", specific ? [specific.id] : accounts.map((a) => a.id));
+  const mailbox = (c.req.query("mailbox") ?? "").trim();
+  const domain = (c.req.query("domain") ?? "").trim();
+  let scoped = accounts;
+  let primary: AccountRow | null = accounts[0] ?? null;
+  if (mailbox) {
+    const found = accounts.find((a) => a.id === mailbox) ?? null;
+    if (!found) return c.json({ error: "not_found" }, 404);
+    scoped = [found];
+    primary = found;
+  } else if (domain) {
+    const owned = await c.env.DB.prepare(`SELECT id FROM domains WHERE id = ? AND user_id = ?`).bind(domain, user.id).first<{ id: string }>();
+    if (!owned) return c.json({ error: "not_found" }, 404);
+    scoped = accounts.filter((a) => a.domain_id === domain);
+    primary = scoped[0] ?? null;
+  }
+  c.set("account", primary);
+  c.set("accountIds", scoped.map((a) => a.id));
   c.set("allAccountIds", accounts.map((a) => a.id));
   await next();
 };
