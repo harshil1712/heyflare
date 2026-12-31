@@ -74,7 +74,7 @@ async function appBadgeCount(db: D1Database, userId: string): Promise<number> {
   const row = await db
     .prepare(
       `SELECT COUNT(*) AS n FROM threads t JOIN accounts a ON a.id = t.account_id
-       WHERE a.user_id = ? AND a.provider = 'domain' AND t.bucket = 'inbox' AND t.unread = 1 AND t.is_sent_only = 0`
+       WHERE a.user_id = ? AND t.bucket = 'inbox' AND t.unread = 1 AND t.is_sent_only = 0`
     )
     .bind(userId)
     .first<{ n: number }>();

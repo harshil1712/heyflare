@@ -70,7 +70,7 @@ export async function sweepRetention(env: Env): Promise<void> {
     const due = await db
       .prepare(
         `SELECT t.id FROM threads t JOIN accounts a ON a.id = t.account_id
-         WHERE a.user_id = ? AND a.provider = 'domain' AND t.bucket IN ('trash', 'spam') AND t.updated_at < ?
+         WHERE a.user_id = ? AND t.bucket IN ('trash', 'spam') AND t.updated_at < ?
          ORDER BY t.updated_at ASC LIMIT ?`
       )
       .bind(u.id, cutoff, 500 - dueIds.length)

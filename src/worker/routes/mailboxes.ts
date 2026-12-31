@@ -8,7 +8,7 @@ const mailboxes = new Hono<AppEnv>();
 
 async function ownMailbox(c: Context<AppEnv>, id: string): Promise<AccountRow | null> {
   return (
-    (await c.env.DB.prepare(`SELECT * FROM accounts WHERE id = ? AND user_id = ? AND provider = 'domain'`).bind(id, c.get("user").id).first<AccountRow>()) ?? null
+    (await c.env.DB.prepare(`SELECT * FROM accounts WHERE id = ? AND user_id = ?`).bind(id, c.get("user").id).first<AccountRow>()) ?? null
   );
 }
 

@@ -78,19 +78,18 @@ export async function seedUser(opts: { email?: string; name?: string; password?:
 
 export async function seedMailbox(
   userId: string,
-  opts: { email?: string; domainId?: string | null; id?: string; provider?: "gmail" | "domain"; createdAt?: number } = {}
+  opts: { email?: string; domainId?: string | null; id?: string; createdAt?: number } = {}
 ): Promise<AccountRow> {
   const db = testEnv().DB;
   const t = Date.now();
   const id = opts.id ?? crypto.randomUUID();
   const email = (opts.email ?? `me-${crypto.randomUUID()}@example.com`).toLowerCase();
-  const provider = opts.provider ?? "domain";
   await db
     .prepare(
-      `INSERT INTO accounts (id, user_id, provider, domain_id, email, display_name, signature, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, '', ?)`
+      `INSERT INTO accounts (id, user_id, domain_id, email, display_name, signature, created_at)
+       VALUES (?, ?, ?, ?, ?, '', ?)`
     )
-    .bind(id, userId, provider, opts.domainId ?? null, email, email.split("@")[0], opts.createdAt ?? t)
+    .bind(id, userId, opts.domainId ?? null, email, email.split("@")[0], opts.createdAt ?? t)
     .run();
   return (await db.prepare(`SELECT * FROM accounts WHERE id = ?`).bind(id).first<AccountRow>())!;
 }
@@ -100,8 +99,8 @@ export async function seedContact(accountId: string, email: string, screenStatus
   const t = Date.now();
   await db
     .prepare(
-      `INSERT INTO contacts (id, account_id, email, name, screen_status, screened_at, first_seen_at, last_seen_at, message_count)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`
+      `INSERT INTO contacts (id, account_id, email, name, screen_status, screened_at, first_seen_at, last_seen_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(crypto.randomUUID(), accountId, email.toLowerCase(), opts.name ?? "", screenStatus, t, t, t)
     .run();
@@ -186,8 +185,8 @@ export async function seedMessage(
   const id = crypto.randomUUID();
   await db
     .prepare(
-      `INSERT INTO messages (id, account_id, thread_id, gmail_message_id, from_email, from_name, to_json, cc_json, bcc_json, reply_to, subject, date, snippet, text_body, html_body, is_from_me, unread, message_id_header, in_reply_to, references_header, list_unsubscribe, gmail_labels_json, has_attachments, trackers_json, size_estimate, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, '[]', '[]', '[]', '', ?, ?, ?, ?, '', ?, ?, ?, '', '', '', '[]', 0, '[]', 0, ?)`
+      `INSERT INTO messages (id, account_id, thread_id, gmail_message_id, from_email, from_name, to_json, cc_json, bcc_json, reply_to, subject, date, snippet, text_body, html_body, is_from_me, unread, message_id_header, in_reply_to, references_header, list_unsubscribe, has_attachments, trackers_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, '[]', '[]', '[]', '', ?, ?, ?, ?, '', ?, ?, ?, '', '', '', 0, '[]', ?)`
     )
     .bind(
       id,

@@ -30,7 +30,7 @@ export type Variables = {
   accounts: AccountRow[];
   /** Mailbox ids in scope for list/count queries: `[id]` for `?mailbox=`, a domain's ids for `?domain=`, all for unified scope. */
   accountIds: string[];
-  /** Every domain mailbox id the user owns (ownership checks). Gmail accounts are never in scope. */
+  /** Every mailbox id the user owns (ownership checks). */
   allAccountIds: string[];
 };
 

@@ -92,11 +92,10 @@ export const requireUser: MiddlewareHandler<AppEnv> = async (c, next) => {
   const id = getSessionId(c);
   if (!id) return c.json({ error: "unauthorized" }, 401);
   const t = now();
-  // Session → user plus every owned domain mailbox, two plain reads in one round trip.
-  // Gmail accounts stay in the database until deleted by hand, but the app must never see them.
+  // Session → user plus every owned mailbox, two plain reads in one round trip.
   const [users, accounts] = await c.env.DB.batch([
     c.env.DB.prepare(`SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ?`).bind(id, t),
-    c.env.DB.prepare(`SELECT a.* FROM accounts a JOIN sessions s ON s.user_id = a.user_id WHERE s.id = ? AND s.expires_at > ? AND a.provider = 'domain' ORDER BY a.created_at ASC`).bind(id, t),
+    c.env.DB.prepare(`SELECT a.* FROM accounts a JOIN sessions s ON s.user_id = a.user_id WHERE s.id = ? AND s.expires_at > ? ORDER BY a.created_at ASC`).bind(id, t),
   ]);
   const user = users.results[0] as unknown as UserRow | undefined;
   if (!user) return c.json({ error: "unauthorized" }, 401);

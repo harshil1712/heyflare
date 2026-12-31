@@ -207,7 +207,7 @@ export async function processScheduledSends(env: Env): Promise<void> {
     .bind("Sending was interrupted. Check Sent before sending again.", t, t - 3_600_000)
     .run();
   const due = await db
-    .prepare(`SELECT d.id, d.send_at FROM drafts d JOIN accounts a ON a.id = d.account_id WHERE a.provider = 'domain' AND d.status = 'scheduled' AND d.send_at <= ? LIMIT 10`)
+    .prepare(`SELECT id, send_at FROM drafts WHERE status = 'scheduled' AND send_at <= ? LIMIT 10`)
     .bind(t)
     .all<{ id: string; send_at: number }>();
   for (const d of due.results) await runDueSend(env, d.id, d.send_at);

@@ -162,7 +162,7 @@ mail.get("/search", async (c) => {
 async function ownedThread(db: D1Database, userId: string, id: string): Promise<ThreadRow | null> {
   return (
     (await db
-      .prepare(`SELECT t.* FROM threads t JOIN accounts a ON a.id = t.account_id WHERE t.id = ? AND a.user_id = ? AND a.provider = 'domain'`)
+      .prepare(`SELECT t.* FROM threads t JOIN accounts a ON a.id = t.account_id WHERE t.id = ? AND a.user_id = ?`)
       .bind(id, userId)
       .first<ThreadRow>()) ?? null
   );
@@ -323,7 +323,7 @@ mail.get("/messages/:id/attachments/:attId", async (c) => {
   const att = await db
     .prepare(
       `SELECT a.* FROM attachments a JOIN accounts ac ON ac.id = a.account_id
-       WHERE a.id = ? AND a.message_id = ? AND ac.user_id = ? AND ac.provider = 'domain'`
+       WHERE a.id = ? AND a.message_id = ? AND ac.user_id = ?`
     )
     .bind(c.req.param("attId"), c.req.param("id"), c.get("user").id)
     .first<AttachmentRow>();

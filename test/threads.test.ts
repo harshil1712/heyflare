@@ -81,44 +81,16 @@ describe("GET /threads", () => {
   });
 });
 
-describe("Gmail invisibility", () => {
-  it("gmail accounts and their mail are invisible everywhere", async () => {
-    const user = await seedUser();
-    const sid = await insertSession(user.id);
-    const gmail = await seedMailbox(user.id, { provider: "gmail", email: "me@gmail.com" });
-    const gth = await seedThread(gmail.id, { unread: 1 });
-    await seedMessage(gmail.id, gth.id, { text: "gmailsecretword" });
-    await seedContact(gmail.id, "gpal@x.com", "allowed");
-
-    const me = await (await api(sid, "/me")).json<any>();
-    expect(me.mailboxes).toEqual([]);
-
-    const threads = await (await api(sid, "/threads")).json<any>();
-    expect(threads.threads).toEqual([]);
-    const counts = await (await api(sid, "/counts")).json<any>();
-    expect(counts.inbox).toBe(0);
-    const search = await (await api(sid, "/search?q=gmailsecretword")).json<any>();
-    expect(search.threads).toEqual([]);
-    const suggest = await (await api(sid, "/contacts/suggest?q=gpal")).json<any>();
-    expect(suggest.contacts).toEqual([]);
-    // Detail and attachment access 404 too.
-    expect((await api(sid, `/threads/${gth.id}`)).status).toBe(404);
-    const act = await api(sid, "/threads/actions", { method: "POST", body: JSON.stringify({ ids: [gth.id], action: "read" }) });
-    expect((await act.json<any>()).count).toBe(0);
-  });
-
-  it("retention leaves gmail threads alone", async () => {
+describe("retention", () => {
+  it("deletes old trash and keeps old inbox", async () => {
     const { sweepRetention } = await import("../src/worker/blobs");
     const user = await seedUser({ settings: { deleteAfterDays: 1 } });
-    const gmail = await seedMailbox(user.id, { provider: "gmail" });
+    const mb = await seedMailbox(user.id);
     const aged = Date.now() - 10 * 86_400_000;
-    const old = await seedThread(gmail.id, { bucket: "trash", last_message_at: aged, updated_at: aged });
-    const dom = await seedMailbox(user.id, { provider: "domain" });
-    const doomed = await seedThread(dom.id, { bucket: "trash", last_message_at: aged, updated_at: aged });
-    const keep = await seedThread(dom.id, { bucket: "inbox", last_message_at: aged, updated_at: aged });
+    const doomed = await seedThread(mb.id, { bucket: "trash", last_message_at: aged, updated_at: aged });
+    const keep = await seedThread(mb.id, { bucket: "inbox", last_message_at: aged, updated_at: aged });
     await sweepRetention(testEnv());
     const db = testEnv().DB;
-    expect(await db.prepare(`SELECT id FROM threads WHERE id = ?`).bind(old.id).first()).not.toBeNull();
     expect(await db.prepare(`SELECT id FROM threads WHERE id = ?`).bind(doomed.id).first()).toBeNull();
     expect(await db.prepare(`SELECT id FROM threads WHERE id = ?`).bind(keep.id).first()).not.toBeNull();
   });

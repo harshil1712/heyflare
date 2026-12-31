@@ -52,15 +52,14 @@ describe("retention sweep", () => {
 });
 
 describe("scheduled-send backstop", () => {
-  it("sends due drafts for domain mailboxes only", async () => {
+  it("sends due drafts and leaves future ones", async () => {
     const env = testEnv();
     const sent: string[] = [];
     env.EMAIL = { send: async (m: any) => (sent.push(m.subject), { messageId: "p@x" }) };
     const user = await seedUser();
     const mb = await seedMailbox(user.id);
-    const gmail = await seedMailbox(user.id, { provider: "gmail", email: "g@gmail.com" });
     const due = Date.now() - 1000;
-    for (const [id, acc, status] of [["d1", mb.id, "scheduled"], ["d2", gmail.id, "scheduled"], ["d3", mb.id, "scheduled"]] as const) {
+    for (const [id, acc, status] of [["d1", mb.id, "scheduled"], ["d3", mb.id, "scheduled"]] as const) {
       await env.DB.prepare(
         `INSERT INTO drafts (id, account_id, to_json, cc_json, bcc_json, subject, body_html, send_at, status, created_at, updated_at) VALUES (?, ?, '["a@b.c"]', '[]', '[]', ?, 'b', ?, ?, 1, 1)`
       ).bind(id, acc, `subj-${id}`, id === "d3" ? due + 999_999_999 : due, status).run();

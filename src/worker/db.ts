@@ -16,7 +16,6 @@ export interface UserRow {
 export interface AccountRow {
   id: string;
   user_id: string;
-  provider: "gmail" | "domain";
   domain_id: string | null;
   email: string;
   display_name: string;
@@ -157,7 +156,7 @@ export async function senderStatuses(db: D1Database, userId: string, emails: str
     .prepare(
       `SELECT c.email, c.screen_status, COALESCE(c.screened_at, 0) AS sa FROM contacts c
        JOIN accounts a ON a.id = c.account_id
-       WHERE a.user_id = ? AND a.provider = 'domain' AND c.screen_status <> 'pending' AND c.email IN ${inc.sql}
+       WHERE a.user_id = ? AND c.screen_status <> 'pending' AND c.email IN ${inc.sql}
        ORDER BY sa DESC`
     )
     .bind(userId, ...inc.params)
@@ -166,16 +165,16 @@ export async function senderStatuses(db: D1Database, userId: string, emails: str
   return out;
 }
 
-/** A domain mailbox the user owns, or null. Gmail accounts are invisible to the app. */
+/** A mailbox the user owns, or null. */
 export async function ownedAccount(db: D1Database, userId: string, accountId: string): Promise<AccountRow | null> {
-  return (await db.prepare(`SELECT * FROM accounts WHERE id = ? AND user_id = ? AND provider = 'domain'`).bind(accountId, userId).first<AccountRow>()) ?? null;
+  return (await db.prepare(`SELECT * FROM accounts WHERE id = ? AND user_id = ?`).bind(accountId, userId).first<AccountRow>()) ?? null;
 }
 
 /** A row from an account-owned table, only if the account is one of the user's domain mailboxes. */
 export async function ownedRow<T>(db: D1Database, table: string, id: string, userId: string): Promise<T | null> {
   return (
     (await db
-      .prepare(`SELECT x.* FROM ${table} x JOIN accounts a ON a.id = x.account_id WHERE x.id = ? AND a.user_id = ? AND a.provider = 'domain'`)
+      .prepare(`SELECT x.* FROM ${table} x JOIN accounts a ON a.id = x.account_id WHERE x.id = ? AND a.user_id = ?`)
       .bind(id, userId)
       .first<T>()) ?? null
   );
@@ -185,15 +184,15 @@ export async function ownedRow<T>(db: D1Database, table: string, id: string, use
 export async function accountForThread(db: D1Database, userId: string, threadId: string): Promise<AccountRow | null> {
   return (
     (await db
-      .prepare(`SELECT a.* FROM accounts a JOIN threads t ON t.account_id = a.id WHERE t.id = ? AND a.user_id = ? AND a.provider = 'domain'`)
+      .prepare(`SELECT a.* FROM accounts a JOIN threads t ON t.account_id = a.id WHERE t.id = ? AND a.user_id = ?`)
       .bind(threadId, userId)
       .first<AccountRow>()) ?? null
   );
 }
 
-/** All domain mailboxes a user owns — the one "mailboxes of this user" read. */
+/** All mailboxes a user owns — the one "mailboxes of this user" read. */
 export async function domainAccounts(db: D1Database, userId: string): Promise<AccountRow[]> {
-  return (await db.prepare(`SELECT * FROM accounts WHERE user_id = ? AND provider = 'domain' ORDER BY created_at ASC`).bind(userId).all<AccountRow>()).results;
+  return (await db.prepare(`SELECT * FROM accounts WHERE user_id = ? ORDER BY created_at ASC`).bind(userId).all<AccountRow>()).results;
 }
 
 export function safeJson<T>(s: string | null | undefined, fallback: T): T {

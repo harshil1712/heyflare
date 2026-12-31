@@ -30,7 +30,7 @@ const workerName = (env: Env) => env.WORKER_NAME || "heyflare";
 const NO_TOKEN = "No Cloudflare API token is configured (CF_API_TOKEN). Add one with Zone:Read, Email Routing Settings:Edit and Email Routing Rules:Edit, then press Verify.";
 
 async function mailboxesFor(db: D1Database, domainId: string): Promise<AccountRow[]> {
-  const rows = await db.prepare(`SELECT * FROM accounts WHERE domain_id = ? AND provider = 'domain' ORDER BY created_at ASC`).bind(domainId).all<AccountRow>();
+  const rows = await db.prepare(`SELECT * FROM accounts WHERE domain_id = ? ORDER BY created_at ASC`).bind(domainId).all<AccountRow>();
   return rows.results;
 }
 
@@ -168,7 +168,7 @@ domains.patch("/:id", async (c) => {
   const b = await c.req.json<{ catch_all_account_id?: string | null }>().catch(() => ({}) as any);
   if (b.catch_all_account_id !== undefined) {
     if (b.catch_all_account_id) {
-      const mb = await c.env.DB.prepare(`SELECT id FROM accounts WHERE id = ? AND domain_id = ? AND provider = 'domain'`).bind(b.catch_all_account_id, d.id).first();
+      const mb = await c.env.DB.prepare(`SELECT id FROM accounts WHERE id = ? AND domain_id = ?`).bind(b.catch_all_account_id, d.id).first();
       if (!mb) return c.json({ error: "invalid_mailbox" }, 400);
     }
     d.catch_all_account_id = b.catch_all_account_id || null;
@@ -201,8 +201,8 @@ domains.post("/:id/mailboxes", async (c) => {
   const t = now();
   await db
     .prepare(
-      `INSERT INTO accounts (id, user_id, provider, email, display_name, signature, created_at, domain_id)
-       VALUES (?, ?, 'domain', ?, ?, '', ?, ?)`
+      `INSERT INTO accounts (id, user_id, email, display_name, signature, created_at, domain_id)
+       VALUES (?, ?, ?, ?, '', ?, ?)`
     )
     .bind(id, d.user_id, email, String(b.display_name ?? "").trim().slice(0, 100), t, d.id)
     .run();

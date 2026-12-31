@@ -20,13 +20,13 @@ interface ForwardableEmailMessage {
 /** Resolve which mailbox should receive mail addressed to `rcpt`. */
 async function resolveMailbox(db: D1Database, rcpt: string): Promise<AccountRow | null> {
   const email = rcpt.toLowerCase().trim();
-  const direct = await db.prepare(`SELECT * FROM accounts WHERE provider = 'domain' AND email = ? LIMIT 1`).bind(email).first<AccountRow>();
+  const direct = await db.prepare(`SELECT * FROM accounts WHERE email = ? LIMIT 1`).bind(email).first<AccountRow>();
   if (direct) return direct;
   const domain = email.split("@")[1] ?? "";
   if (!domain) return null;
   const d = await db.prepare(`SELECT * FROM domains WHERE name = ?`).bind(domain).first<DomainRow>();
   if (!d?.catch_all_account_id) return null;
-  return (await db.prepare(`SELECT * FROM accounts WHERE id = ? AND provider = 'domain'`).bind(d.catch_all_account_id).first<AccountRow>()) ?? null;
+  return (await db.prepare(`SELECT * FROM accounts WHERE id = ?`).bind(d.catch_all_account_id).first<AccountRow>()) ?? null;
 }
 
 export async function handleInboundEmail(message: ForwardableEmailMessage, env: Env): Promise<void> {
