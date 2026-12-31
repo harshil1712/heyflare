@@ -32,7 +32,8 @@ React 19 + Vite + Tailwind v4 + Cloudflare Kumo (with Phosphor icons) · postal-
 
 ## Deploy
 
-1. `npm run build`, then `wrangler deploy` (or connect the repo in the Cloudflare dashboard — build `npm run build`, deploy `npx wrangler deploy`).
+1. Run `npx wrangler ai-search namespace create heyflare` once; the deploy fails without it. Then
+   `npm run build` and `wrangler deploy` (or connect the repo in the Cloudflare dashboard — build `npm run build`, deploy `npx wrangler deploy`).
    The Worker applies its own D1 migrations on first request.
 2. Open the worker URL → `/setup` → create the owner login.
 3. **Domains:** add a domain under Settings → Domains. The zone must be on Cloudflare (full setup) —
