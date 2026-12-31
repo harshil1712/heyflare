@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate, useParams, Link } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, ApiError, keys, useDomains, useMe } from "../api";
 import type { Domain, Label, UserSettings } from "@shared/types";
@@ -250,14 +250,6 @@ function DomainCard({ d, index, onVerify, onDelete, onAddMailbox, onTakeover, to
             </SelectContent>
           </Select>
         </div>
-        {d.dns.length > 0 && d.status !== "active" && (
-          <div className="text-xs">
-            <div className="text-muted-foreground mb-1">DNS records to add:</div>
-            <div className="font-mono text-[11px] space-y-0.5 rounded-md bg-secondary p-2 overflow-x-auto">
-              {d.dns.map((r, i) => <div key={i}>{r.type} {r.name} → {r.content}{r.priority != null ? ` (${r.priority})` : ""}</div>)}
-            </div>
-          </div>
-        )}
       </div>
       <Modal open={!!editMb} onClose={() => setEditMb(null)} title={`Edit ${editMb?.email ?? "address"}`}>
         {editMb && (
@@ -314,14 +306,10 @@ function LabelsTab() {
       refresh();
     } catch (e) { toast((e as Error).message, { kind: "error" }); }
   };
-  const move = async (l: Label, dir: -1 | 1) => {
-    await api.patch(`/api/labels/${l.id}`, { position: l.position + dir }).catch((e) => toast((e as Error).message, { kind: "error" }));
-    refresh();
-  };
   const saveEdit = async () => {
     if (!editing) return;
     try {
-      await api.patch(`/api/labels/${editing.id}`, { name: editing.name.trim(), description: editing.description.trim(), position: editing.position });
+      await api.patch(`/api/labels/${editing.id}`, { name: editing.name.trim(), description: editing.description.trim() });
       setEditing(null);
       refresh();
     } catch (e) { toast((e as Error).message, { kind: "error" }); }
@@ -339,12 +327,10 @@ function LabelsTab() {
           <p className="text-sm text-muted-foreground">No labels yet.</p>
         ) : (
           <div className="space-y-1">
-            {labels.map((l, i) => (
+            {labels.map((l) => (
               <div key={l.id} className="flex items-center gap-2 py-1.5">
                 <button className="text-[13px] font-medium w-32 truncate text-left hover:underline underline-offset-2" onClick={() => nav(`/?label=${l.id}`)}>{l.name}</button>
                 <span className="text-xs text-muted-foreground flex-1 truncate">{l.description}</span>
-                <Button variant="ghost" size="xs" disabled={i === 0} onClick={() => void move(l, -1)}>↑</Button>
-                <Button variant="ghost" size="xs" disabled={i === labels.length - 1} onClick={() => void move(l, 1)}>↓</Button>
                 <Button variant="ghost" size="xs" onClick={() => setEditing({ ...l })}>Edit</Button>
                 <Button variant="ghost" size="xs" onClick={() => setDelLabel(l)}>Delete</Button>
               </div>

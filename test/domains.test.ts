@@ -35,8 +35,7 @@ describe("domain catch-all guard", () => {
   const baseRoutes: Record<string, Route> = {
     "/zones?name=": () => ({ result: [ZONE] }),
     "/email/routing/enable": () => ({ result: { enabled: true, status: "ready" } }),
-    "/email/routing/dns": () => ({ result: [] }),
-    "/email/routing\": " : () => ({ result: { enabled: true, status: "ready" } }),
+    "/email/routing/rules?": () => ({ result: [] }),
     "/dns-query": () => ({ result: { Answer: [] } }),
   };
 
@@ -56,10 +55,10 @@ describe("domain catch-all guard", () => {
     const r = await api(sid, "/domains", { method: "POST", body: JSON.stringify({ name: "example.com", confirm: true }) });
     const d = await r.json<any>();
     expect(putCatchAll).toBe(0);
-    expect(d.routing).toBe("unconfigured");
+    expect(d.status).toBe("pending");
     expect(d.error).toContain("other-worker");
-    const row = await env.DB.prepare(`SELECT routing FROM domains WHERE id = ?`).bind(d.id).first<any>();
-    expect(row.routing).toBe("unconfigured");
+    const row = await env.DB.prepare(`SELECT status FROM domains WHERE id = ?`).bind(d.id).first<any>();
+    expect(row.status).toBe("pending");
   });
 
   it("takes over with take_over_catch_all", async () => {
@@ -81,7 +80,7 @@ describe("domain catch-all guard", () => {
     const r = await api(sid, "/domains", { method: "POST", body: JSON.stringify({ name: "example.com", confirm: true, take_over_catch_all: true }) });
     const d = await r.json<any>();
     expect(putCatchAll).toBe(1);
-    expect(d.routing).toBe("enabled");
+    expect(d.status).toBe("active");
     expect(d.error).toBeNull();
   });
 
@@ -98,7 +97,7 @@ describe("domain catch-all guard", () => {
       () => ({ result: { enabled: true, status: "ready" } })
     );
     const d = await (await api(sid, "/domains", { method: "POST", body: JSON.stringify({ name: "example.com", confirm: true }) })).json<any>();
-    expect(d.routing).toBe("enabled");
+    expect(d.status).toBe("active");
   });
 });
 
@@ -179,7 +178,6 @@ describe("catch-all read and rule ordering", () => {
     const d = await (await api(sid, "/domains", { method: "POST", body: JSON.stringify({ name: "example.com", confirm: true }) })).json<any>();
     expect(putCatchAll).toBe(0);
     expect(d.status).toBe("error");
-    expect(d.routing).not.toBe("enabled");
   });
 
   it("active domain with foreign catch-all returns a notice", async () => {
@@ -194,7 +192,6 @@ describe("catch-all read and rule ordering", () => {
     );
     const d = await (await api(sid, "/domains", { method: "POST", body: JSON.stringify({ name: "example.com", confirm: true }) })).json<any>();
     expect(d.status).toBe("active");
-    expect(d.routing).toBe("enabled");
     expect(d.notice).toContain("old@elsewhere.com");
   });
 

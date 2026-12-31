@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 
-export function isTyping(e: KeyboardEvent): boolean {
+function isTyping(e: KeyboardEvent): boolean {
   const t = e.target as HTMLElement | null;
   if (!t) return false;
   if (t.isContentEditable) return true;
@@ -8,7 +8,7 @@ export function isTyping(e: KeyboardEvent): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
 }
 
-export type KeyMap = Record<string, (e: KeyboardEvent) => void>;
+type KeyMap = Record<string, (e: KeyboardEvent) => void>;
 
 /** Global keyboard shortcuts. Ignored while typing in inputs or with modifiers. */
 export function useKeys(map: KeyMap, enabled = true) {

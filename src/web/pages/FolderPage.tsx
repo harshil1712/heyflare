@@ -4,7 +4,7 @@ import { useThreads, useMe } from "../api";
 import { useFilters, useGroups } from "../components/Shell";
 import { ListSkeleton, ThreadListBody } from "../components/ThreadList";
 import { Popover, Menu, MenuItem, MenuLabel } from "../components/Menu";
-import { mailboxDomain, mailboxById, domainName } from "../lib/domains";
+import { mailboxById, domainName } from "../lib/domains";
 import { DomainTile } from "../components/DomainTile";
 import { cn } from "@/lib/utils";
 

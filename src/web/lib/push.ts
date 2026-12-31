@@ -2,18 +2,18 @@ import { api } from "../api";
 
 const SW_URL = "/sw.js";
 
-export function isStandaloneDisplay(): boolean {
+function isStandaloneDisplay(): boolean {
   if (typeof window === "undefined") return false;
   const nav = window.navigator as Navigator & { standalone?: boolean };
   return window.matchMedia("(display-mode: standalone)").matches || nav.standalone === true;
 }
 
-export function webPushSupported(): boolean {
+function webPushSupported(): boolean {
   return typeof window !== "undefined" && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 }
 
 /** iOS Safari only grants Web Push inside an installed Home Screen PWA. */
-export function webPushNeedsInstall(): boolean {
+function webPushNeedsInstall(): boolean {
   if (!webPushSupported()) return false;
   const ua = navigator.userAgent;
   const ios = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -38,14 +38,7 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array {
   return out;
 }
 
-function toB64Url(buf: ArrayBuffer): string {
-  const u8 = new Uint8Array(buf);
-  let s = "";
-  for (const b of u8) s += String.fromCharCode(b);
-  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-export type WebPushUiState =
+type WebPushUiState =
   | "unsupported"
   | "needs_install"
   | "unconfigured"
@@ -110,9 +103,6 @@ export async function disableWebPush(): Promise<void> {
   }
 }
 
-/** Exported for tests / debugging. */
-export { toB64Url, urlBase64ToUint8Array };
-
 /** Home-screen icon badge (iOS 16.4+ / Chromium). No-op when unsupported. */
 export async function syncAppBadge(count: number): Promise<void> {
   const n = Math.max(0, Math.floor(count));
@@ -124,10 +114,3 @@ export async function syncAppBadge(count: number): Promise<void> {
   }
 }
 
-export async function clearAppBadge(): Promise<void> {
-  try {
-    if ("clearAppBadge" in navigator) await navigator.clearAppBadge();
-  } catch {
-    /* ignore */
-  }
-}

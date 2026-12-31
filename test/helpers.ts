@@ -1,6 +1,7 @@
 import { env, SELF } from "cloudflare:test";
 import type { Env } from "../src/worker/env";
-import type { AccountRow, UserRow } from "../src/worker/db";
+import type { AccountRow, ThreadRow, UserRow } from "../src/worker/db";
+import { receiveMessage, recordSent } from "../src/worker/ingest";
 import { hashPassword } from "../src/worker/auth";
 import type { ParsedMessage } from "../src/worker/mime";
 import type { Address, SenderStatus } from "../src/shared/types";
@@ -15,37 +16,21 @@ export function addr(email: string, name = ""): Address {
 
 let seq = 0;
 
-export function makeParsed(partial: Partial<ParsedMessage> & { externalId?: string; threadId?: string }): ParsedMessage {
-  const id = partial.externalId ?? `m${++seq}`;
-  const from = partial.from ?? addr("sender@example.com", "Sender");
-  const to = partial.to ?? [addr("me@example.com")];
-  const date = partial.date ?? Date.now();
-  const subject = partial.subject ?? "Hello";
-  const text = partial.text ?? "Body text";
-  const fromMe = partial.isFromMe ?? false;
+export function makeParsed(partial: Partial<ParsedMessage> = {}): ParsedMessage {
+  const id = `m${++seq}`;
   return {
-    externalId: id,
-    threadId: partial.threadId ?? `t-${id}`,
-    snippet: partial.snippet ?? text.slice(0, 120),
-    sizeEstimate: partial.sizeEstimate ?? 100,
-    headers: partial.headers ?? {},
-    from,
-    to,
+    messageId: partial.messageId ?? `<${id}@mail.example.com>`,
+    from: partial.from ?? addr("sender@example.com", "Sender"),
+    to: partial.to ?? [addr("me@example.com")],
     cc: partial.cc ?? [],
     bcc: partial.bcc ?? [],
     replyTo: partial.replyTo ?? "",
-    subject,
-    date,
-    messageId: partial.messageId ?? `<${id}@mail.example.com>`,
+    subject: partial.subject ?? "Hello",
+    date: partial.date ?? Date.now(),
     inReplyTo: partial.inReplyTo ?? "",
     references: partial.references ?? "",
     listUnsubscribe: partial.listUnsubscribe ?? "",
-    listId: partial.listId ?? "",
-    precedence: partial.precedence ?? "",
-    autoSubmitted: partial.autoSubmitted ?? "",
-    isFromMe: fromMe,
-    unread: partial.unread ?? !fromMe,
-    text,
+    text: partial.text ?? "Body text",
     html: partial.html ?? "",
     attachments: partial.attachments ?? [],
   };
@@ -81,15 +66,13 @@ export async function seedUser(opts: { email?: string; name?: string; password?:
     email,
     name: opts.name ?? "Owner",
     password_hash: await hashPassword(password),
-    role: "owner",
-    disabled: 0,
     settings_json: JSON.stringify(opts.settings ?? {}),
     created_at: t,
     last_login_at: t,
   };
   await db
-    .prepare(`INSERT INTO users (id, email, name, password_hash, role, disabled, settings_json, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`)
-    .bind(user.id, user.email, user.name, user.password_hash, user.role, user.settings_json, user.created_at, user.last_login_at)
+    .prepare(`INSERT INTO users (id, email, name, password_hash, settings_json, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .bind(user.id, user.email, user.name, user.password_hash, user.settings_json, user.created_at, user.last_login_at)
     .run();
   return user;
 }
@@ -131,8 +114,8 @@ export async function seedDomain(userId: string, name: string, opts: { catchAllA
   const id = crypto.randomUUID();
   await db
     .prepare(
-      `INSERT INTO domains (id, user_id, name, zone_id, status, routing, sending, catch_all_account_id, error, dns_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'active', 'enabled', 'none', ?, NULL, '[]', ?, ?)`
+      `INSERT INTO domains (id, user_id, name, zone_id, status, catch_all_account_id, error, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'active', ?, NULL, ?, ?)`
     )
     .bind(id, userId, name.toLowerCase(), opts.zoneId ?? null, opts.catchAllAccountId ?? null, t, t)
     .run();
@@ -230,4 +213,18 @@ export async function seedMessage(
 /** A fake Workers AI binding whose run() answers whatever `impl` returns. */
 export function fakeAi(impl: (model: string, input: any) => Promise<unknown> | unknown): Ai {
   return { run: (model: string, input: any) => Promise.resolve(impl(model, input)) } as unknown as Ai;
+}
+
+const threadOf = (messageId: string) =>
+  testEnv().DB.prepare(`SELECT t.* FROM threads t JOIN messages m ON m.thread_id = t.id WHERE m.message_id_header = ?`).bind(messageId).first<ThreadRow>();
+
+/** Deliver a message and return the thread it landed in, or null for a duplicate. */
+export async function receive(env: Env, account: AccountRow, p: ParsedMessage): Promise<ThreadRow | null> {
+  return (await receiveMessage(env, account, p)) && threadOf(p.messageId);
+}
+
+/** Store a sent copy and return its thread. */
+export async function recordSentThread(env: Env, account: AccountRow, p: ParsedMessage, threadId: string | null): Promise<ThreadRow> {
+  await recordSent(env, account, p, threadId);
+  return (await threadOf(p.messageId))!;
 }

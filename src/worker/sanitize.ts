@@ -80,9 +80,9 @@ const TRACKER_PATTERNS: RegExp[] = [
   /getsidekick\.com/i,
 ];
 
-const MAX_HTML = 900 * 1024;
+const MAX_HTML = 500 * 1024;
 
-export interface StripResult {
+interface StripResult {
   html: string;
   trackers: string[];
 }

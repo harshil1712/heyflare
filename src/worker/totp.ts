@@ -2,7 +2,7 @@
 
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
-export function base32Encode(bytes: Uint8Array): string {
+function base32Encode(bytes: Uint8Array): string {
   let bits = 0;
   let value = 0;
   let out = "";
@@ -18,7 +18,7 @@ export function base32Encode(bytes: Uint8Array): string {
   return out;
 }
 
-export function base32Decode(s: string): Uint8Array {
+function base32Decode(s: string): Uint8Array {
   const clean = s.toUpperCase().replace(/[^A-Z2-7]/g, "");
   const out: number[] = [];
   let bits = 0;
@@ -56,10 +56,6 @@ async function hotp(secret: Uint8Array, counter: number): Promise<string> {
   return String(code % 1_000_000).padStart(6, "0");
 }
 
-export async function totpCode(secretB32: string, at = Date.now(), step = 30): Promise<string> {
-  return hotp(base32Decode(secretB32), Math.floor(at / 1000 / step));
-}
-
 /** Accepts the current step and ±1 neighbour (clock drift). */
 export async function verifyTotp(secretB32: string, code: string, at = Date.now()): Promise<boolean> {
   const digits = code.replace(/\s+/g, "");
@@ -90,7 +86,7 @@ function hex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export function normalizeRecovery(code: string): string {
+function normalizeRecovery(code: string): string {
   return code.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 

@@ -1,6 +1,5 @@
 // Thin Cloudflare API client for Email Routing setup (needs CF_API_TOKEN) + a DoH MX lookup.
 import type { Env } from "./env";
-import type { DnsRecord } from "@shared/types";
 
 const API = "https://api.cloudflare.com/client/v4";
 
@@ -33,7 +32,7 @@ async function cf<T>(env: Env, path: string, init: RequestInit = {}): Promise<T>
   return json.result as T;
 }
 
-export interface CfZone {
+interface CfZone {
   id: string;
   name: string;
   status: string;
@@ -45,7 +44,7 @@ export async function findZone(env: Env, name: string): Promise<CfZone | null> {
   return zones.find((z) => z.name.toLowerCase() === name.toLowerCase()) ?? null;
 }
 
-export interface CfRoutingSettings {
+interface CfRoutingSettings {
   enabled: boolean;
   status: string; // ready | unconfigured | misconfigured | ...
   name: string;
@@ -54,13 +53,7 @@ export interface CfRoutingSettings {
 export const getRoutingSettings = (env: Env, zoneId: string) => cf<CfRoutingSettings>(env, `/zones/${zoneId}/email/routing`);
 export const enableRouting = (env: Env, zoneId: string) => cf<CfRoutingSettings>(env, `/zones/${zoneId}/email/routing/enable`, { method: "POST", body: "{}" });
 
-export async function routingDns(env: Env, zoneId: string): Promise<DnsRecord[]> {
-  const rows = await cf<any>(env, `/zones/${zoneId}/email/routing/dns`);
-  const list: any[] = Array.isArray(rows) ? rows : rows?.record ?? [];
-  return list.map((r) => ({ type: r.type, name: r.name, content: r.content, priority: r.priority })).filter((r) => r.type && r.content);
-}
-
-export interface CfCatchAll {
+interface CfCatchAll {
   enabled: boolean;
   matchers: { type: string }[];
   actions: { type: string; value?: string[] }[];
@@ -75,12 +68,13 @@ export function setCatchAllToWorker(env: Env, zoneId: string, workerName: string
   });
 }
 
-export function catchAllTargetsWorker(rule: CfCatchAll | null, workerName: string): boolean {
+/** Does an enabled rule (catch-all or literal) deliver to this Worker? */
+export function targetsWorker(rule: { enabled?: boolean; actions: { type: string; value?: string[] }[] } | null, workerName: string): boolean {
   if (!rule?.enabled) return false;
   return rule.actions.some((a) => a.type === "worker" && (a.value ?? []).includes(workerName));
 }
 
-export interface CfRule {
+interface CfRule {
   tag?: string;
   name?: string;
   enabled: boolean;
@@ -104,10 +98,6 @@ export async function listRules(env: Env, zoneId: string): Promise<CfRule[]> {
 export function ruleMatchesAddress(rule: CfRule, email: string): boolean {
   const e = email.toLowerCase();
   return rule.matchers.some((m) => m.type === "literal" && (m.value ?? "").toLowerCase() === e);
-}
-
-export function ruleTargetsWorker(rule: CfRule, workerName: string): boolean {
-  return rule.actions.some((a) => a.type === "worker" && (a.value ?? []).includes(workerName));
 }
 
 /** A literal `to` rule delivering one address to this Worker. */
@@ -140,13 +130,3 @@ export async function lookupMx(domain: string): Promise<string[]> {
 }
 
 export const isCloudflareMx = (mx: string[]) => mx.length > 0 && mx.every((m) => /\.mx\.cloudflare\.net$/i.test(m));
-
-/** The standard records Cloudflare Email Routing uses (shown when we can't read them from the API). */
-export function defaultRoutingDns(domain: string): DnsRecord[] {
-  return [
-    { type: "MX", name: domain, content: "route1.mx.cloudflare.net", priority: 8 },
-    { type: "MX", name: domain, content: "route2.mx.cloudflare.net", priority: 11 },
-    { type: "MX", name: domain, content: "route3.mx.cloudflare.net", priority: 14 },
-    { type: "TXT", name: domain, content: "v=spf1 include:_spf.mx.cloudflare.net ~all" },
-  ];
-}

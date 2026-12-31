@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import type { Address, Message, ThreadDetail, ThreadSummary } from "@shared/types";
+import type { Address, Message, ThreadSummary } from "@shared/types";
 import {
-  Archive, ArrowLeft, Check, ChevronDown, Flag, Forward, MailOpen, Paperclip, Reply, ReplyAll, Star, Tag, Trash2, Undo2,
+  Archive, ArrowLeft, ChevronDown, Flag, Forward, MailOpen, Paperclip, Reply, ReplyAll, Star, Tag, Trash2,
 } from "lucide-react";
 import { useThread, useThreadAction, useMe, keys, snapshotThreads, undoActions } from "../api";
 import { useActionToast } from "../components/ThreadList";

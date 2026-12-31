@@ -44,16 +44,19 @@ describe("POST /threads/actions", () => {
     await seedMessage(mb.id, t1.id, { from_email: "spammer@evil.com" });
     // Same sender's threads on the other mailbox, in inbox and archive.
     const t2 = await seedThread(mb2.id, { last_from_email: "spammer@evil.com" });
+    await seedMessage(mb2.id, t2.id, { from_email: "spammer@evil.com" });
     const t3 = await seedThread(mb2.id, { bucket: "archive", last_from_email: "spammer@evil.com" });
+    await seedMessage(mb2.id, t3.id, { from_email: "spammer@evil.com" });
     const other = await seedThread(mb2.id, { last_from_email: "innocent@x.com" });
+    await seedMessage(mb2.id, other.id, { from_email: "innocent@x.com" });
     // The sender already has a row on the other mailbox — it must be updated in place.
     await seedContact(mb2.id, "spammer@evil.com");
 
     const r = await act(sid, { ids: [t1.id], action: "spam" });
     expect((await r.json<any>()).count).toBe(1);
 
-    const contacts = await db.prepare(`SELECT screen_status FROM contacts WHERE email = 'spammer@evil.com' ORDER BY account_id`).all<any>();
-    expect(contacts.results.map((c) => c.screen_status)).toEqual(["blocked", "blocked"]);
+    const { senderStatuses } = await import("../src/worker/db");
+    expect((await senderStatuses(db, user.id, ["spammer@evil.com"])).get("spammer@evil.com")).toBe("blocked");
     for (const id of [t1.id, t2.id, t3.id]) {
       expect((await db.prepare(`SELECT bucket FROM threads WHERE id = ?`).bind(id).first<{ bucket: string }>())!.bucket).toBe("spam");
     }
@@ -62,11 +65,48 @@ describe("POST /threads/actions", () => {
     // Undo: not_spam allows the sender everywhere and brings their spam threads back.
     const undo = await act(sid, { ids: [t1.id], action: "not_spam" });
     expect((await undo.json<any>()).count).toBe(1);
-    const c2 = await db.prepare(`SELECT screen_status FROM contacts WHERE email = 'spammer@evil.com'`).all<any>();
-    expect(new Set(c2.results.map((x) => x.screen_status))).toEqual(new Set(["allowed"]));
+    expect((await senderStatuses(db, user.id, ["spammer@evil.com"])).get("spammer@evil.com")).toBe("allowed");
     for (const id of [t1.id, t2.id, t3.id]) {
       expect((await db.prepare(`SELECT bucket FROM threads WHERE id = ?`).bind(id).first<{ bucket: string }>())!.bucket).toBe("inbox");
     }
+  });
+
+  it("multi-party threads: the latest incoming sender is decided, threads I replied to stay", async () => {
+    const { sid, mb, db } = await setup();
+    // t1 is a group thread — the last incoming message is bob's, so bob is the decided sender.
+    const t1 = await seedThread(mb.id, { last_from_email: "bob@x.com" });
+    await seedMessage(mb.id, t1.id, { from_email: "alice@x.com", date: 1000 });
+    await seedMessage(mb.id, t1.id, { from_email: "bob@x.com", date: 2000 });
+    // bob's solo thread in the inbox fans out to spam…
+    const t2 = await seedThread(mb.id, { last_from_email: "bob@x.com" });
+    await seedMessage(mb.id, t2.id, { from_email: "bob@x.com" });
+    // …but a thread bob wrote to that I already answered stays put.
+    const t3 = await seedThread(mb.id, { last_from_email: "me@example.com" });
+    await seedMessage(mb.id, t3.id, { from_email: "bob@x.com", date: 1000 });
+    await seedMessage(mb.id, t3.id, { from_email: "me@example.com", is_from_me: 1, date: 2000 });
+
+    await act(sid, { ids: [t1.id], action: "spam" });
+    const bucket = async (id: string) => (await db.prepare(`SELECT bucket FROM threads WHERE id = ?`).bind(id).first<{ bucket: string }>())!.bucket;
+    expect(await bucket(t1.id)).toBe("spam");
+    expect(await bucket(t2.id)).toBe("spam");
+    expect(await bucket(t3.id)).toBe("inbox");
+    // And the decision landed on bob, not alice.
+    const c = await db.prepare(`SELECT email, screen_status FROM contacts WHERE account_id = ?`).bind(mb.id).all<{ email: string; screen_status: string }>();
+    expect(c.results).toEqual([{ email: "bob@x.com", screen_status: "blocked" }]);
+  });
+
+  it("moving to spam is a plain move — no sender decision", async () => {
+    const { sid, mb, db } = await setup();
+    const th = await seedThread(mb.id, { last_from_email: "spammer@evil.com" });
+    await seedMessage(mb.id, th.id, { from_email: "spammer@evil.com" });
+    const r = await act(sid, { ids: [th.id], action: "move", folder: "spam" });
+    expect((await r.json<any>()).count).toBe(1);
+    expect((await db.prepare(`SELECT bucket FROM threads WHERE id = ?`).bind(th.id).first<{ bucket: string }>())!.bucket).toBe("spam");
+    const c = await db.prepare(`SELECT screen_status FROM contacts WHERE email = 'spammer@evil.com'`).all<any>();
+    expect(c.results.length).toBe(0);
+    // Undo: a plain move back to the inbox, sender still undecided.
+    await act(sid, { ids: [th.id], action: "move", folder: "inbox" });
+    expect((await db.prepare(`SELECT bucket FROM threads WHERE id = ?`).bind(th.id).first<{ bucket: string }>())!.bucket).toBe("inbox");
   });
 
   it("never blocks one of the owner's own addresses", async () => {

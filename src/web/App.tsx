@@ -4,21 +4,14 @@ import { useMe } from "./api";
 import { ToastProvider } from "./components/Toast";
 import { Shell } from "./components/Shell";
 import { Composer, type ComposeSeed } from "./components/Composer";
-import FolderPage from "./pages/FolderPage";
-import ThreadPage from "./pages/ThreadPage";
-import SearchPage from "./pages/SearchPage";
-import DraftsPage from "./pages/DraftsPage";
-import ScheduledPage from "./pages/ScheduledPage";
-import SettingsPage from "./pages/SettingsPage";
 import Login from "./pages/Login";
 import Setup from "./pages/Setup";
-import NotFound from "./pages/NotFound";
 import { Skeleton } from "@/components/ui/skeleton";
 
-export interface ComposeRequest {
+interface ComposeRequest {
   seed: ComposeSeed;
 }
-export const ComposeContext = createContext<{ open: (seed: ComposeSeed) => void }>({ open: () => {} });
+const ComposeContext = createContext<{ open: (seed: ComposeSeed) => void }>({ open: () => {} });
 export const useCompose = () => useContext(ComposeContext);
 
 function useTheme(theme: "light" | "dark" | "system" | undefined) {

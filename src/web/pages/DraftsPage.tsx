@@ -1,4 +1,4 @@
-import { useDrafts, useMe } from "../api";
+import { useDrafts } from "../api";
 import { useGroups, useFilters } from "../components/Shell";
 import { useCompose } from "../App";
 import { useToast } from "../components/Toast";

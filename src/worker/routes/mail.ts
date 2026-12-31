@@ -1,25 +1,24 @@
-import { Hono } from "hono";
-import type { AppEnv, Env } from "../env";
+import { Hono, type Context } from "hono";
+import type { AppEnv } from "../env";
 import type { AttachmentRow, MessageRow, ThreadRow } from "../db";
 import { now, inClause, senderStatuses, toThreadSummary, toMessage } from "../db";
-import { deleteThreadsCascade } from "../blobs";
-import type { Counts, SearchResult, SenderStatus, ThreadDetail } from "@shared/types";
-import { searchThreads } from "../fts";
+import { attachmentKey, deleteThreads, getBytes } from "../blobs";
+import type { Counts, SearchResult, ThreadDetail } from "@shared/types";
 
 const mail = new Hono<AppEnv>();
 
 const PAGE = 50;
 
 /** `t.account_id IN (...)` for the mailboxes in scope. */
-function scope(c: any, alias = "t"): { sql: string; params: string[] } {
-  const ids: string[] = c.get("accountIds") ?? [];
+function scope(c: Context<AppEnv>, alias = "t"): { sql: string; params: string[] } {
+  const ids = c.get("accountIds");
   const inc = inClause(ids);
   return { sql: `${alias}.account_id IN ${inc.sql}`, params: inc.params };
 }
 
 /** Every domain mailbox the user owns (unscoped — ownership checks). */
-function owned(c: any): { sql: string; params: string[] } {
-  return inClause(c.get("allAccountIds") ?? []);
+function owned(c: Context<AppEnv>): { sql: string; params: string[] } {
+  return inClause(c.get("allAccountIds"));
 }
 
 // ---------- Counts ----------
@@ -29,7 +28,7 @@ mail.get("/counts", async (c) => {
   const rows = await db
     .prepare(
       `SELECT t.account_id, t.bucket, COUNT(*) AS n FROM threads t
-       WHERE ${sc.sql} AND t.merged_into IS NULL AND t.unread = 1 AND t.is_sent_only = 0 AND t.bucket IN ('inbox', 'spam')
+       WHERE ${sc.sql} AND t.unread = 1 AND t.is_sent_only = 0 AND t.bucket IN ('inbox', 'spam')
        GROUP BY t.account_id, t.bucket`
     )
     .bind(...sc.params)
@@ -75,7 +74,7 @@ const FOLDERS = new Set(["inbox", "archive", "spam", "trash", "sent"]);
 mail.get("/threads", async (c) => {
   const db = c.env.DB;
   const sc = scope(c);
-  if (!(c.get("accountIds") ?? []).length) return c.json({ important: [], threads: [], next_cursor: null });
+  if (!c.get("accountIds").length) return c.json({ important: [], threads: [], next_cursor: null });
   const folder = c.req.query("folder") ?? "inbox";
   if (!FOLDERS.has(folder)) return c.json({ error: "invalid_folder" }, 400);
   const label = c.req.query("label") ?? null;
@@ -88,7 +87,7 @@ mail.get("/threads", async (c) => {
     if (!ok) return c.json({ error: "not_found" }, 404);
   }
 
-  const where: string[] = [sc.sql, `t.merged_into IS NULL`];
+  const where: string[] = [sc.sql];
   const params: unknown[] = [...sc.params];
   if (folder === "sent") {
     where.push(`t.bucket <> 'trash' AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.is_from_me = 1)`);
@@ -120,7 +119,7 @@ mail.get("/threads", async (c) => {
   let important: ThreadRow[] = [];
   if (folder === "inbox" && !label && !cursor) {
     const imp = await db
-      .prepare(`SELECT t.* FROM threads t WHERE ${sc.sql} AND t.merged_into IS NULL AND t.bucket = 'inbox' AND t.is_sent_only = 0 AND t.important = 1${unread ? " AND t.unread = 1" : ""} ORDER BY t.last_message_at DESC, t.id DESC LIMIT 200`)
+      .prepare(`SELECT t.* FROM threads t WHERE ${sc.sql} AND t.bucket = 'inbox' AND t.is_sent_only = 0 AND t.important = 1${unread ? " AND t.unread = 1" : ""} ORDER BY t.last_message_at DESC, t.id DESC LIMIT 200`)
       .bind(...sc.params)
       .all<ThreadRow>();
     important = imp.results;
@@ -136,19 +135,25 @@ mail.get("/threads", async (c) => {
 // ---------- Search ----------
 mail.get("/search", async (c) => {
   const db = c.env.DB;
-  const ids = c.get("accountIds") ?? [];
-  const q = (c.req.query("q") ?? "").trim();
+  const ids = c.get("accountIds");
+  const q = (c.req.query("q") ?? "").trim().toLowerCase();
   const page = Math.max(0, parseInt(c.req.query("page") ?? "0", 10) || 0);
   if (!q || !ids.length) return c.json({ threads: [], next: null });
-  const { hits, mode } = await searchThreads(db, ids, q, { limit: PAGE + 1, offset: page * PAGE });
-  const hasMore = hits.length > PAGE;
-  const out: SearchResult = {
-    threads: hits.slice(0, PAGE).map((h) => toThreadSummary(h.thread)),
-    next: hasMore ? page + 1 : null,
-    q,
-    mode,
-    highlights: hits.slice(0, PAGE).map((h) => ({ thread_id: h.thread.id, snippet: h.highlight ?? null })),
-  };
+  // instr() substring scan — D1 rejects LIKE patterns over 50 bytes, so a bound term must use instr.
+  const sc = inClause(ids);
+  const rows = await db
+    .prepare(
+      `SELECT t.* FROM threads t
+       WHERE t.account_id IN ${sc.sql} AND t.bucket NOT IN ('trash', 'spam')
+         AND (instr(LOWER(t.subject), ?) > 0 OR instr(LOWER(t.snippet), ?) > 0 OR instr(LOWER(t.participants_json), ?) > 0
+           OR EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id
+                      AND (instr(LOWER(m.subject), ?) > 0 OR instr(LOWER(m.text_body), ?) > 0 OR instr(LOWER(m.from_email), ?) > 0)))
+       ORDER BY t.last_message_at DESC, t.id DESC LIMIT ? OFFSET ?`
+    )
+    .bind(...sc.params, q, q, q, q, q, q, PAGE + 1, page * PAGE)
+    .all<ThreadRow>();
+  const hasMore = rows.results.length > PAGE;
+  const out: SearchResult = { threads: rows.results.slice(0, PAGE).map(toThreadSummary), next: hasMore ? page + 1 : null };
   return c.json(out);
 });
 
@@ -163,7 +168,7 @@ async function ownedThread(db: D1Database, userId: string, id: string): Promise<
   );
 }
 
-export async function loadThreadDetail(db: D1Database, userId: string, id: string): Promise<ThreadDetail | null> {
+async function loadThreadDetail(db: D1Database, userId: string, id: string): Promise<ThreadDetail | null> {
   const row = await ownedThread(db, userId, id);
   if (!row) return null;
   const accId = row.account_id;
@@ -187,18 +192,8 @@ export async function loadThreadDetail(db: D1Database, userId: string, id: strin
 }
 
 mail.get("/threads/:id", async (c) => {
-  const db = c.env.DB;
-  const id = c.req.param("id");
-  const detail = await loadThreadDetail(db, c.get("user").id, id);
+  const detail = await loadThreadDetail(c.env.DB, c.get("user").id, c.req.param("id"));
   if (!detail) return c.json({ error: "not_found" }, 404);
-  if (c.req.query("peek") !== "1" && detail.unread) {
-    await db.batch([
-      db.prepare(`UPDATE threads SET unread = 0, updated_at = ? WHERE id = ?`).bind(now(), id),
-      db.prepare(`UPDATE messages SET unread = 0 WHERE thread_id = ?`).bind(id),
-    ]);
-    detail.unread = false;
-    for (const m of detail.messages) m.unread = false;
-  }
   return c.json(detail);
 });
 
@@ -211,12 +206,6 @@ type ActionBody = {
   on?: boolean;
 };
 
-/** The email the owner's own mailboxes send from — never block these. */
-async function ownEmails(db: D1Database, userId: string): Promise<Set<string>> {
-  const rows = await db.prepare(`SELECT email FROM accounts WHERE user_id = ? AND provider = 'domain'`).bind(userId).all<{ email: string }>();
-  return new Set(rows.results.map((r) => r.email.toLowerCase()));
-}
-
 mail.post("/threads/actions", async (c) => {
   const db = c.env.DB;
   const user = c.get("user");
@@ -225,11 +214,11 @@ mail.post("/threads/actions", async (c) => {
   const ids = [...new Set(body.ids ?? [])].slice(0, 200);
   if (!ids.length || !action) return c.json({ error: "bad_request" }, 400);
   const own = owned(c);
-  const ownIds: string[] = c.get("allAccountIds") ?? [];
+  const ownIds: string[] = c.get("allAccountIds");
   if (!ownIds.length) return c.json({ ok: true, count: 0 });
   const idinc = inClause(ids);
   const mine = await db
-    .prepare(`SELECT * FROM threads WHERE id IN ${idinc.sql} AND account_id IN ${own.sql} AND merged_into IS NULL`)
+    .prepare(`SELECT * FROM threads WHERE id IN ${idinc.sql} AND account_id IN ${own.sql}`)
     .bind(...idinc.params, ...own.params)
     .all<ThreadRow>();
   const rows = mine.results;
@@ -241,14 +230,14 @@ mail.post("/threads/actions", async (c) => {
   switch (action) {
     case "move": {
       const folder = body.folder;
-      if (!folder || !["inbox", "archive", "trash"].includes(folder)) return c.json({ error: "invalid_folder" }, 400);
+      if (!folder || !["inbox", "archive", "trash", "spam"].includes(folder)) return c.json({ error: "invalid_folder" }, 400);
       await db.prepare(`UPDATE threads SET bucket = ?, updated_at = ? WHERE id IN ${minc.sql}`).bind(folder, t, ...minc.params).run();
       return c.json({ ok: true, count: mineIds.length });
     }
     case "delete": {
       // Permanent delete only out of Trash or Spam — anything else is a move.
       const doomed = rows.filter((r) => r.bucket === "trash" || r.bucket === "spam").map((r) => r.id);
-      await deleteThreadsCascade(c.env, doomed);
+      await deleteThreads(c.env, doomed);
       return c.json({ ok: true, count: doomed.length });
     }
     case "read":
@@ -263,55 +252,44 @@ mail.post("/threads/actions", async (c) => {
     case "spam":
     case "not_spam": {
       const blocked = action === "spam";
-      const ownAddrs = await ownEmails(db, user.id);
-      // Latest incoming sender per thread, one query.
-      const senderRows = await db
-        .prepare(
-          `SELECT m.thread_id, m.account_id, LOWER(m.from_email) AS email, m.from_name FROM messages m
+      const ownAddrs = new Set(c.get("accounts").map((a) => a.email.toLowerCase()));
+      // The latest incoming sender per named thread — used for both the contact upsert and
+      // the fan-out. Own addresses move the thread but never get a sender decision.
+      const latestSender = `SELECT m.thread_id, m.account_id, LOWER(m.from_email) AS email, m.from_name FROM messages m
            JOIN (SELECT thread_id, MAX(date) AS md FROM messages WHERE thread_id IN ${minc.sql} AND is_from_me = 0 GROUP BY thread_id) latest
              ON latest.thread_id = m.thread_id AND latest.md = m.date
-           WHERE m.thread_id IN ${minc.sql} AND m.is_from_me = 0`
-        )
-        .bind(...minc.params, ...minc.params)
-        .all<{ thread_id: string; account_id: string; email: string; from_name: string }>();
-      // Own addresses move the thread but never get a sender decision. Others dedupe by email.
-      const decidables = new Map<string, { email: string; name: string; accountIds: Set<string> }>();
-      for (const r of senderRows.results) {
-        if (!r.email || ownAddrs.has(r.email)) continue;
-        const d = decidables.get(r.email) ?? { email: r.email, name: r.from_name ?? "", accountIds: new Set() };
-        d.accountIds.add(r.account_id);
-        decidables.set(r.email, d);
-      }
-      const senders = [...decidables.keys()];
+           WHERE m.thread_id IN ${minc.sql} AND m.is_from_me = 0`;
+      const myInc = inClause([...ownAddrs]);
+      const senders = (
+        await db
+          .prepare(`SELECT DISTINCT s.email FROM (${latestSender}) s WHERE s.email <> '' AND s.email NOT IN ${myInc.sql}`)
+          .bind(...minc.params, ...minc.params, ...myInc.params)
+          .all<{ email: string }>()
+      ).results.map((r) => r.email);
       if (senders.length) {
         const status = blocked ? "blocked" : "allowed";
-        const emailsInc = inClause(senders);
-        // Update every existing owner-wide row, then upsert one row per (mailbox, sender) of the named threads.
+        // One upsert for every (mailbox, sender) pair the action names — senderStatuses reads
+        // the newest decision owner-wide, so every row for the sender must carry it.
         await db
-          .prepare(`UPDATE contacts SET screen_status = ?, screened_at = ? WHERE email IN ${emailsInc.sql} AND account_id IN ${own.sql}`)
-          .bind(status, t, ...emailsInc.params, ...own.params)
+          .prepare(
+            `INSERT INTO contacts (id, account_id, email, name, screen_status, screened_at, first_seen_at, last_seen_at)
+             SELECT lower(hex(randomblob(16))), s.account_id, s.email, COALESCE(s.from_name, ''), ?, ?, ?, ?
+             FROM (${latestSender}) s WHERE s.email <> '' AND s.email NOT IN ${myInc.sql}
+             ON CONFLICT(account_id, email) DO UPDATE SET screen_status = excluded.screen_status, screened_at = excluded.screened_at`
+          )
+          .bind(status, t, t, t, ...minc.params, ...minc.params, ...myInc.params)
           .run();
-        const inserts: D1PreparedStatement[] = [];
-        for (const d of decidables.values()) {
-          for (const aid of d.accountIds) {
-            inserts.push(
-              db
-                .prepare(
-                  `INSERT INTO contacts (id, account_id, email, name, screen_status, screened_at, first_seen_at, last_seen_at, message_count)
-                   SELECT ?, ?, ?, ?, ?, ?, ?, ?, 0
-                   WHERE NOT EXISTS (SELECT 1 FROM contacts WHERE account_id = ? AND email = ?)`
-                )
-                .bind(crypto.randomUUID(), aid, d.email, d.name, status, t, t, t, aid, d.email)
-            );
-          }
-        }
-        if (inserts.length) await db.batch(inserts);
-        // Fan out: everything from these senders follows the decision.
+        // Fan out through messages, not last_from_email: `spam` moves threads the sender wrote
+        // to that I never replied on; `not_spam` rescues threads the sender wrote to.
+        const emailsInc = inClause(senders);
         await db
           .prepare(
             blocked
-              ? `UPDATE threads SET bucket = 'spam', updated_at = ? WHERE account_id IN ${own.sql} AND bucket IN ('inbox', 'archive') AND LOWER(last_from_email) IN ${emailsInc.sql}`
-              : `UPDATE threads SET bucket = 'inbox', updated_at = ? WHERE account_id IN ${own.sql} AND bucket = 'spam' AND LOWER(last_from_email) IN ${emailsInc.sql}`
+              ? `UPDATE threads SET bucket = 'spam', updated_at = ? WHERE account_id IN ${own.sql} AND bucket IN ('inbox', 'archive')
+                   AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = threads.id AND m.is_from_me = 0 AND LOWER(m.from_email) IN ${emailsInc.sql})
+                   AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = threads.id AND m.is_from_me = 1)`
+              : `UPDATE threads SET bucket = 'inbox', updated_at = ? WHERE account_id IN ${own.sql} AND bucket = 'spam'
+                   AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = threads.id AND m.is_from_me = 0 AND LOWER(m.from_email) IN ${emailsInc.sql})`
           )
           .bind(t, ...own.params, ...emailsInc.params)
           .run();
@@ -354,8 +332,7 @@ mail.get("/messages/:id/attachments/:attId", async (c) => {
   const safeName = (att.filename || "attachment").replace(/[\r\n"]/g, "_");
   let ctype = att.mime_type || "application/octet-stream";
   if (/^text\/html/i.test(ctype) || /^image\/svg/i.test(ctype)) ctype = "application/octet-stream";
-  const { loadAttachmentBytes } = await import("../blobs");
-  const bytes = await loadAttachmentBytes(c.env, att);
+  const bytes = await getBytes(c.env, attachmentKey(att.account_id, att.id));
   if (!bytes) return c.json({ error: "attachment_not_stored" }, 404);
   return new Response(bytes, {
     headers: {

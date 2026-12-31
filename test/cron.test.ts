@@ -1,39 +1,41 @@
-import { describe, it, expect, vi } from "vitest";
-import { runCron, cronSubsystems } from "../src/worker/index";
+import { describe, it, expect } from "vitest";
+import worker from "../src/worker/index";
 import { processScheduledSends } from "../src/worker/send";
 import { testEnv, seedUser, seedMailbox, seedThread } from "./helpers";
 
 describe("cron dispatch", () => {
-  it("runs scheduled-send backstop and retention", async () => {
-    const calls: string[] = [];
-    await runCron(testEnv(), {
-      scheduledSends: async () => void calls.push("sends"),
-      retention: async () => void calls.push("retention"),
-    });
-    expect(calls).toEqual(["sends", "retention"]);
-  });
-
-  it("keeps going when a subsystem throws", async () => {
-    const calls: string[] = [];
-    await runCron(testEnv(), {
-      scheduledSends: async () => {
-        throw new Error("boom");
-      },
-      retention: async () => void calls.push("retention"),
-    });
-    expect(calls).toEqual(["retention"]);
+  it("runs both jobs even when scheduled sends throw", async () => {
+    const env = testEnv();
+    const user = await seedUser({ settings: { deleteAfterDays: 7 } });
+    const mb = await seedMailbox(user.id);
+    const old = Date.now() - 30 * 86_400_000;
+    await seedThread(mb.id, { bucket: "trash", updated_at: old });
+    // Make every drafts query fail: processScheduledSends must not stop the retention sweep.
+    const real = env.DB.prepare.bind(env.DB);
+    env.DB.prepare = ((q: string) => {
+      if (q.includes("drafts")) throw new Error("d1 down");
+      return real(q);
+    }) as typeof env.DB.prepare;
+    try {
+      let done!: Promise<unknown>;
+      worker.scheduled({} as ScheduledEvent, env, { waitUntil: (p: Promise<unknown>) => (done = p) } as unknown as ExecutionContext);
+      await done;
+    } finally {
+      env.DB.prepare = real;
+    }
+    // Retention still ran: the old trash thread is gone.
+    expect(await env.DB.prepare(`SELECT COUNT(*) AS n FROM threads WHERE bucket = 'trash'`).first<{ n: number }>()).toEqual({ n: 0 });
   });
 });
 
 describe("retention sweep", () => {
-  it("loops until old trash/spam is gone (not just one page per day)", async () => {
+  it("deletes old trash/spam", async () => {
     const { sweepRetention } = await import("../src/worker/blobs");
     const user = await seedUser({ settings: { deleteAfterDays: 7 } });
     const mb = await seedMailbox(user.id);
     const old = Date.now() - 30 * 86_400_000;
-    for (let i = 0; i < 220; i++) await seedThread(mb.id, { bucket: i % 2 ? "trash" : "spam", updated_at: old });
-    const r = await sweepRetention(testEnv());
-    expect(r.deletedThreads).toBe(220);
+    for (let i = 0; i < 10; i++) await seedThread(mb.id, { bucket: i % 2 ? "trash" : "spam", updated_at: old });
+    await sweepRetention(testEnv());
     const left = await testEnv().DB.prepare(`SELECT COUNT(*) AS n FROM threads WHERE bucket IN ('trash','spam')`).first<{ n: number }>();
     expect(left!.n).toBe(0);
   });
@@ -43,8 +45,9 @@ describe("retention sweep", () => {
     const user = await seedUser();
     const mb = await seedMailbox(user.id);
     await seedThread(mb.id, { bucket: "trash", last_message_at: 1 });
-    const r = await sweepRetention(testEnv());
-    expect(r.deletedThreads).toBe(0);
+    await sweepRetention(testEnv());
+    const left = await testEnv().DB.prepare(`SELECT COUNT(*) AS n FROM threads WHERE bucket = 'trash'`).first<{ n: number }>();
+    expect(left!.n).toBe(1);
   });
 });
 
@@ -62,8 +65,7 @@ describe("scheduled-send backstop", () => {
         `INSERT INTO drafts (id, account_id, to_json, cc_json, bcc_json, subject, body_html, send_at, status, created_at, updated_at) VALUES (?, ?, '["a@b.c"]', '[]', '[]', ?, 'b', ?, ?, 1, 1)`
       ).bind(id, acc, `subj-${id}`, id === "d3" ? due + 999_999_999 : due, status).run();
     }
-    const n = await processScheduledSends(env);
-    expect(n).toBe(1);
+    await processScheduledSends(env);
     expect(sent).toEqual(["subj-d1"]);
   });
 });

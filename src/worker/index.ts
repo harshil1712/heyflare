@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { AppEnv, Env } from "./env";
 import { requireUser, scopeMailboxes, getSessionUser } from "./auth";
 import { processScheduledSends } from "./send";
+import { sweepRetention } from "./blobs";
 import authRoutes from "./routes/auth";
 import meRoutes from "./routes/me";
 import mailboxRoutes from "./routes/mailboxes";
@@ -13,7 +14,6 @@ import domainRoutes from "./routes/domains";
 import pushRoutes from "./routes/push";
 import { handleInboundEmail } from "./inbound";
 import { ensureMigrations } from "./migrations";
-import { VERSION, COMMIT, BUILT_AT } from "@shared/version";
 
 export { TimerWorkflow } from "./timers";
 
@@ -34,8 +34,6 @@ api.get("/me", async (c, next) => {
   const n = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM users`).first<{ n: number }>();
   return c.json({ user: null, mailboxes: [], domains: [], labels: [], setup_required: (n?.n ?? 0) === 0 });
 });
-// What this deployment is running (used by the update check).
-api.get("/version", (c) => c.json({ version: VERSION, commit: COMMIT, built_at: BUILT_AT, latest: null }));
 api.use("*", requireUser);
 api.route("/me", meRoutes);
 api.route("/mailboxes", mailboxRoutes);
@@ -62,27 +60,15 @@ app.all("*", async (c) => {
 // One daily trigger ("0 4 * * *", wrangler.jsonc): the retention sweep plus the scheduled-send
 // backstop. Sends themselves fire as one-shot Workflow timers (TIMERS binding).
 
-/** The cron subsystems, injectable so tests can spy on the dispatch. */
-export interface CronSubsystems {
-  scheduledSends: (env: Env) => Promise<unknown>;
-  retention: (env: Env) => Promise<unknown>;
-}
-
-export const cronSubsystems: CronSubsystems = {
-  scheduledSends: (env) => processScheduledSends(env),
-  // Lazy-loaded as before — the retention code only lands in the isolate when a tick needs it.
-  retention: (env) => import("./blobs").then((m) => m.sweepRetention(env)),
-};
-
-/** Daily run: scheduled-send backstop plus the Trash/Spam retention sweep. */
-export async function runCron(env: Env, systems: CronSubsystems = cronSubsystems) {
+/** Daily run: scheduled-send backstop plus the Trash/Spam retention sweep. One failing must not stop the other. */
+async function runCron(env: Env) {
   try {
-    await systems.scheduledSends(env);
+    await processScheduledSends(env);
   } catch (e) {
     console.error("scheduled sends failed", e);
   }
   try {
-    await systems.retention(env);
+    await sweepRetention(env);
   } catch (e) {
     console.error("retention sweep failed", e);
   }
@@ -101,11 +87,11 @@ export default {
     }
     return app.fetch(request, env, ctx);
   },
-  scheduled: (event: ScheduledEvent, env: Env, ctx: ExecutionContext) => {
+  scheduled: (_event: ScheduledEvent, env: Env, ctx: ExecutionContext) => {
     ctx.waitUntil(ensureMigrations(env).then(() => runCron(env)));
   },
   // Cloudflare Email Routing → custom-domain mailboxes.
-  email: async (message: ForwardableEmailMessage, env: Env, _ctx: ExecutionContext) => {
+  email: async (message: Parameters<typeof handleInboundEmail>[0], env: Env, _ctx: ExecutionContext) => {
     await ensureMigrations(env);
     return handleInboundEmail(message, env);
   },

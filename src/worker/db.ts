@@ -1,4 +1,4 @@
-import type { Address, Attachment, Label, Mailbox, Message, ThreadSummary, User, Folder, SenderStatus } from "@shared/types";
+import type { Address, Attachment, Label, Mailbox, Message, ThreadSummary, User, Folder } from "@shared/types";
 
 // ---------- Row types ----------
 export interface UserRow {
@@ -6,8 +6,6 @@ export interface UserRow {
   email: string;
   name: string;
   password_hash: string;
-  role: string;
-  disabled: number;
   settings_json: string;
   created_at: number;
   last_login_at: number | null;
@@ -33,25 +31,10 @@ export interface DomainRow {
   name: string;
   zone_id: string | null;
   status: "pending" | "active" | "error";
-  routing: "unconfigured" | "enabled" | "manual";
-  sending: "cloudflare" | "resend" | "none";
   catch_all_account_id: string | null;
   error: string | null;
-  dns_json: string;
   created_at: number;
   updated_at: number;
-}
-
-export interface ContactRow {
-  id: string;
-  account_id: string;
-  email: string;
-  name: string;
-  screen_status: SenderStatus;
-  screened_at: number | null;
-  first_seen_at: number;
-  last_seen_at: number;
-  message_count: number;
 }
 
 export interface ThreadRow {
@@ -59,12 +42,9 @@ export interface ThreadRow {
   account_id: string;
   gmail_thread_id: string;
   subject: string;
-  custom_subject: string | null;
   snippet: string;
   bucket: Folder;
   unread: number;
-  merged_into: string | null;
-  note: string;
   has_attachments: number;
   participants_json: string;
   last_from_email: string;
@@ -123,8 +103,6 @@ export interface AttachmentRow {
   content_id: string;
   is_inline: number;
   created_at: number;
-  /** R2 object key when the blob is tiered out of D1 (>900 KB). */
-  r2_key?: string | null;
 }
 
 export interface LabelRow {
@@ -142,8 +120,6 @@ export interface DraftAttachmentRow {
   filename: string;
   mime_type: string;
   size: number;
-  r2_key: string | null;
-  data: unknown;
   created_at: number;
 }
 
@@ -167,14 +143,6 @@ export interface DraftRow {
 // ---------- Helpers ----------
 export const uid = () => crypto.randomUUID();
 export const now = () => Date.now();
-
-export function chunk<T>(arr: T[], size: number): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
-  return out;
-}
-
-export const placeholders = (n: number) => Array(n).fill("?").join(",");
 
 /** `IN (SELECT value FROM json_each(?))` fragment + params for an id list. One bind regardless of
  *  length — D1 caps bound params at 100, and empty lists simply match nothing. */
@@ -226,24 +194,9 @@ export async function accountForThread(db: D1Database, userId: string, threadId:
   );
 }
 
-/** Mailbox rows by id (domain mailboxes only). */
-export async function accountsById(db: D1Database, userId: string, ids: string[]): Promise<Map<string, AccountRow>> {
-  const map = new Map<string, AccountRow>();
-  const uniq = [...new Set(ids)];
-  if (!uniq.length) return map;
-  const inc = inClause(uniq);
-  const rows = await db
-    .prepare(`SELECT * FROM accounts WHERE user_id = ? AND provider = 'domain' AND id IN ${inc.sql}`)
-    .bind(userId, ...inc.params)
-    .all<AccountRow>();
-  for (const r of rows.results) map.set(r.id, r);
-  return map;
-}
-
-/** All domain mailbox ids owned by a user. */
-export async function domainAccountIds(db: D1Database, userId: string): Promise<string[]> {
-  const rows = await db.prepare(`SELECT id FROM accounts WHERE user_id = ? AND provider = 'domain'`).bind(userId).all<{ id: string }>();
-  return rows.results.map((r) => r.id);
+/** All domain mailboxes a user owns — the one "mailboxes of this user" read. */
+export async function domainAccounts(db: D1Database, userId: string): Promise<AccountRow[]> {
+  return (await db.prepare(`SELECT * FROM accounts WHERE user_id = ? AND provider = 'domain' ORDER BY created_at ASC`).bind(userId).all<AccountRow>()).results;
 }
 
 export function safeJson<T>(s: string | null | undefined, fallback: T): T {
@@ -255,20 +208,12 @@ export function safeJson<T>(s: string | null | undefined, fallback: T): T {
   }
 }
 
-/** Run a possibly-large batch of statements, chunked to keep D1 happy. */
-export async function runBatch(db: D1Database, stmts: D1PreparedStatement[], size = 40) {
-  for (const part of chunk(stmts, size)) {
-    if (part.length) await db.batch(part);
-  }
-}
-
 // ---------- Mappers ----------
 export function toUser(r: UserRow): User {
   return {
     id: r.id,
     email: r.email,
     name: r.name,
-    disabled: !!r.disabled,
     settings: safeJson(r.settings_json, {}),
     created_at: r.created_at,
     two_factor_enabled: !!r.totp_enabled,
@@ -294,7 +239,7 @@ export function toThreadSummary(r: ThreadRow): ThreadSummary {
   return {
     id: r.id,
     mailbox_id: r.account_id,
-    subject: r.custom_subject ?? r.subject,
+    subject: r.subject,
     snippet: r.snippet,
     folder: r.bucket,
     unread: !!r.unread,
@@ -309,7 +254,7 @@ export function toThreadSummary(r: ThreadRow): ThreadSummary {
   };
 }
 
-export function toAttachment(r: AttachmentRow): Attachment {
+function toAttachment(r: AttachmentRow): Attachment {
   return {
     id: r.id,
     message_id: r.message_id,
@@ -326,7 +271,7 @@ export function toAttachment(r: AttachmentRow): Attachment {
  * Inline images arrive as `<img src="cid:...">` pointing at an attachment part. Rewrite them to the
  * attachment proxy so signatures, logos and embedded photos actually render.
  */
-export function rewriteCidImages(html: string, messageId: string, attachments: AttachmentRow[]): string {
+function rewriteCidImages(html: string, messageId: string, attachments: AttachmentRow[]): string {
   if (!html || !html.includes("cid:")) return html;
   const byCid = new Map<string, string>();
   for (const a of attachments) {
@@ -338,7 +283,14 @@ export function rewriteCidImages(html: string, messageId: string, attachments: A
   }
   if (byCid.size === 0) return html;
   return html.replace(/(["'(])cid:([^"')\s>]+)/gi, (whole, open: string, ref: string) => {
-    const id = byCid.get(decodeURIComponent(ref).trim().toLowerCase());
+    // decodeURIComponent throws on malformed refs like `cid:100%_logo@x` — fall back to the raw ref.
+    let key = ref;
+    try {
+      key = decodeURIComponent(ref);
+    } catch {
+      /* keep raw */
+    }
+    const id = byCid.get(key.trim().toLowerCase());
     return id ? `${open}/api/messages/${messageId}/attachments/${id}` : whole;
   });
 }
@@ -366,10 +318,3 @@ export function toMessage(r: MessageRow, attachments: AttachmentRow[] = []): Mes
   };
 }
 
-export async function logSync(_db: D1Database, accountId: string | null, level: "info" | "warn" | "error", message: string) {
-  try {
-    console[level === "info" ? "log" : level](JSON.stringify({ src: "sync", account_id: accountId, level, message: message.slice(0, 2000) }));
-  } catch {
-    // ignore
-  }
-}

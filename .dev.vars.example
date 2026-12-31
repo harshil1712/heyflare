@@ -1,15 +1,9 @@
 # Cloudflare API token used to configure Email Routing on your zones automatically.
-# Needs Zone → Email Routing → Edit. Leave empty to configure routing by hand.
+# Needs Zone → Email Routing → Edit.
 # CF_API_TOKEN=
-
-# Session cookie signing secret (any random string).
-# SESSION_SECRET=
 
 # Web Push (PWA: desktop, Android, iOS Home Screen).
 # Generate with: npm run vapid
 # VAPID_PUBLIC_KEY=
 # VAPID_PRIVATE_KEY=
 # VAPID_SUBJECT=mailto:you@example.com
-
-# Fallback for sending when the account doesn't have Cloudflare Email Sending enabled.
-# RESEND_API_KEY=

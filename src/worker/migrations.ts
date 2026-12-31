@@ -29,7 +29,6 @@ import m0024 from "../../migrations/0024_counts_backfill.sql";
 import m0025 from "../../migrations/0025_remove_non_mail_features.sql";
 import m0026 from "../../migrations/0026_drop_sync_log.sql";
 import m0027 from "../../migrations/0027_domain_mail.sql";
-import { maybeBackfillFts } from "./fts";
 
 export const MIGRATIONS: { name: string; sql: string }[] = [
   { name: "0001_init.sql", sql: m0001 },
@@ -64,7 +63,7 @@ export const MIGRATIONS: { name: string; sql: string }[] = [
 const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.name;
 
 /** One single-row primary-key read: true when the newest bundled migration is already recorded. */
-export async function isSchemaCurrent(db: D1Database): Promise<boolean> {
+async function isSchemaCurrent(db: D1Database): Promise<boolean> {
   try {
     const row = await db.prepare(`SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1`).first<{ name: string }>();
     return row?.name === LATEST_MIGRATION;
@@ -123,10 +122,7 @@ export function ensureMigrations(env: Env): Promise<void> {
 export async function runMigrations(env: Env) {
   const db = env.DB;
   if (await isSchemaCurrent(db)) return;
-  await db.batch([
-    db.prepare(`CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)`),
-    db.prepare(`CREATE TABLE IF NOT EXISTS app_secrets (key TEXT PRIMARY KEY, value TEXT NOT NULL, created_at INTEGER NOT NULL)`),
-  ]);
+  await db.prepare(`CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)`).run();
   const rows = await db.prepare(`SELECT name FROM d1_migrations`).all<{ name: string }>();
   const applied = new Set(rows.results.map((r) => r.name));
   const pending = MIGRATIONS.filter((m) => !applied.has(m.name));
@@ -136,5 +132,4 @@ export async function runMigrations(env: Env) {
     await db.batch(stmts);
     console.log(JSON.stringify({ src: "sync", account_id: null, level: "info", message: `Applied migration ${m.name}` }));
   }
-  await maybeBackfillFts(db);
 }

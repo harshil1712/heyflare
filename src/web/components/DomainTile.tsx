@@ -15,9 +15,3 @@ export function DomainTile({ name, index = 0, size = 16, className }: { name: st
   );
 }
 
-/** Tile for an email address — finds its domain tile by the domain part. */
-export function domainIndexForEmail(domains: { id: string; name: string }[], email: string): number {
-  const d = email.split("@")[1] ?? "";
-  const i = domains.findIndex((x) => x.name.toLowerCase() === d.toLowerCase());
-  return i;
-}

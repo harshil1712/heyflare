@@ -17,8 +17,8 @@ DROP TABLE IF EXISTS bundle_match_counts;
 -- Folders: inbox | archive | spam | trash.
 UPDATE threads SET bucket = 'inbox' WHERE bucket IN ('imbox', 'feed', 'paper_trail', 'screener');
 UPDATE threads SET bucket = 'spam' WHERE bucket = 'screened_out';
--- "seen" and "unread" were two flags for one idea; "unread" is the one that stays.
-UPDATE threads SET unread = CASE WHEN seen = 1 OR is_sent_only = 1 THEN 0 ELSE 1 END;
+-- Old junk shouldn't light up a badge: spam and trash threads are read.
+UPDATE threads SET unread = 0 WHERE bucket IN ('spam', 'trash');
 
 -- Sender decisions: pending | allowed | blocked.
 UPDATE contacts SET screen_status = 'allowed' WHERE screen_status IN ('imbox', 'feed', 'paper_trail');
@@ -56,20 +56,35 @@ ALTER TABLE threads ADD COLUMN important_source TEXT;
 ALTER TABLE threads ADD COLUMN spam_score REAL;
 CREATE INDEX IF NOT EXISTS idx_threads_label ON threads(label_id);
 
--- Attachments on drafts, so scheduled mail can carry files. Bytes live in R2 when bound, else in data.
+-- Attachments on drafts, so scheduled mail can carry files. Bytes live in R2 under drafts/<draftId>/<id>.
 CREATE TABLE draft_attachments (
   id TEXT PRIMARY KEY,
   draft_id TEXT NOT NULL REFERENCES drafts(id) ON DELETE CASCADE,
   filename TEXT NOT NULL DEFAULT '',
   mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
   size INTEGER NOT NULL DEFAULT 0,
-  r2_key TEXT,
-  data BLOB,
   created_at INTEGER NOT NULL
 );
 CREATE INDEX idx_draft_attachments_draft ON draft_attachments(draft_id);
+
+-- Attachment bytes are R2-only now; the D1 blob tier is gone.
+DROP TABLE IF EXISTS attachment_blobs;
+
+-- FTS is gone; search is an instr() scan instead. Triggers first, then the virtual tables.
+DROP TRIGGER IF EXISTS threads_fts_ai;
+DROP TRIGGER IF EXISTS threads_fts_ad;
+DROP TRIGGER IF EXISTS threads_fts_au;
+DROP TRIGGER IF EXISTS messages_fts_ai;
+DROP TRIGGER IF EXISTS messages_fts_ad;
+DROP TRIGGER IF EXISTS messages_fts_au;
+DROP TABLE IF EXISTS threads_fts;
+DROP TABLE IF EXISTS messages_fts;
 
 -- Removed features (all empty in practice, apart from MCP token hashes and the push cooldown log).
 DROP TABLE IF EXISTS bundles;
 DROP TABLE IF EXISTS api_tokens;
 DROP TABLE IF EXISTS push_notify_log;
+DROP TABLE IF EXISTS oauth_states;
+DROP TABLE IF EXISTS app_secrets;
+DROP TABLE IF EXISTS address_book;
+DROP TABLE IF EXISTS brand_logos;

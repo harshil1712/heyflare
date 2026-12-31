@@ -41,12 +41,6 @@ async function userCount(db: D1Database): Promise<number> {
   return r?.n ?? 0;
 }
 
-// Single-owner instance: /auth/status tells the client whether first-run setup is still needed.
-auth.get("/status", async (c) => {
-  const n = await userCount(c.env.DB);
-  return c.json({ setup_required: n === 0 });
-});
-
 // One-time setup: creates the sole owner. Disabled forever once a user exists.
 auth.post("/setup", async (c) => {
   const body = await c.req.json<{ email?: string; name?: string; password?: string }>().catch(() => ({}) as any);
@@ -63,15 +57,13 @@ auth.post("/setup", async (c) => {
     email,
     name: name || email.split("@")[0],
     password_hash: await hashPassword(password),
-    role: "owner",
-    disabled: 0,
     settings_json: "{}",
     created_at: now(),
     last_login_at: now(),
   };
   await db
-    .prepare(`INSERT INTO users (id, email, name, password_hash, role, disabled, settings_json, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, 0, '{}', ?, ?)`)
-    .bind(user.id, user.email, user.name, user.password_hash, user.role, user.created_at, user.last_login_at)
+    .prepare(`INSERT INTO users (id, email, name, password_hash, settings_json, created_at, last_login_at) VALUES (?, ?, ?, ?, '{}', ?, ?)`)
+    .bind(user.id, user.email, user.name, user.password_hash, user.created_at, user.last_login_at)
     .run();
   // First-run defaults: the starter label set the classifier files into.
   const t = now();
@@ -117,15 +109,13 @@ auth.post("/login/2fa", async (c) => {
   const db = c.env.DB;
   const body = await c.req.json<{ ticket?: string; code?: string }>().catch(() => ({}) as any);
   const t = now();
+  // Counted before the code is checked, so parallel guesses can't share an attempt.
   const ticket = await db
-    .prepare(`SELECT * FROM mfa_tickets WHERE id = ? AND expires_at > ?`)
+    .prepare(`UPDATE mfa_tickets SET attempts = attempts + 1 WHERE id = ? AND expires_at > ? RETURNING id, user_id, attempts`)
     .bind(body.ticket ?? "", t)
     .first<{ id: string; user_id: string; attempts: number }>();
   if (!ticket) return c.json({ error: "mfa_ticket_expired" }, 401);
-  if (ticket.attempts >= MFA_MAX_ATTEMPTS) {
-    await db.prepare(`DELETE FROM mfa_tickets WHERE id = ?`).bind(ticket.id).run();
-    return c.json({ error: "mfa_too_many_attempts" }, 429);
-  }
+  if (ticket.attempts > MFA_MAX_ATTEMPTS) return c.json({ error: "mfa_too_many_attempts" }, 429);
   const user = await db.prepare(`SELECT * FROM users WHERE id = ?`).bind(ticket.user_id).first<UserRow>();
   if (!user || !user.totp_enabled || !user.totp_secret) return c.json({ error: "mfa_ticket_expired" }, 401);
   const code = (body.code ?? "").trim();
@@ -139,14 +129,12 @@ auth.post("/login/2fa", async (c) => {
       ok = true;
     }
   }
-  if (!ok) {
-    await db.prepare(`UPDATE mfa_tickets SET attempts = attempts + 1 WHERE id = ?`).bind(ticket.id).run();
-    return c.json({ error: "invalid_code", attempts_left: MFA_MAX_ATTEMPTS - ticket.attempts - 1 }, 401);
-  }
+  if (!ok) return c.json({ error: "invalid_code", attempts_left: MFA_MAX_ATTEMPTS - ticket.attempts }, 401);
   await db.batch([
     db.prepare(`DELETE FROM mfa_tickets WHERE id = ?`).bind(ticket.id),
     db.prepare(`UPDATE users SET last_login_at = ? WHERE id = ?`).bind(t, user.id),
   ]);
+  await clearLoginLimits(db, clientIp(c), user.email);
   await createSession(c, user.id);
   return c.json({ user: toUser(user) });
 });
@@ -155,11 +143,5 @@ auth.post("/logout", async (c) => {
   await destroySession(c);
   return c.json({ ok: true });
 });
-
-/** Where this deployment lives, as the browser sees it (localhost wins over APP_URL in dev). */
-export function appOrigin(c: any): string {
-  const url = new URL(c.req.url);
-  return url.hostname === "localhost" || url.hostname === "127.0.0.1" ? url.origin : c.env.APP_URL || url.origin;
-}
 
 export default auth;

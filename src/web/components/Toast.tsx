@@ -2,13 +2,13 @@ import type { ReactNode } from "react";
 import { toast as sonner } from "sonner";
 import { Toaster } from "@/components/ui/toaster-shim";
 
-export type ToastKind = "info" | "success" | "error";
-export interface ToastOptions {
+type ToastKind = "info" | "success" | "error";
+interface ToastOptions {
   kind?: ToastKind;
   action?: { label: string; onClick: () => void };
   duration?: number;
 }
-export interface PushOptions extends ToastOptions {
+interface PushOptions extends ToastOptions {
   title: ReactNode;
   body?: ReactNode;
 }

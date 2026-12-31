@@ -1,8 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Template config used by the "Deploy to Cloudflare" button and by `npm run deploy`.
   // No D1 database_id: wrangler reuses the Worker's existing DB binding, or finds/creates "heyflare-db" by name. For a manual setup, copy this file to
-  // wrangler.local.jsonc, set your own ids/hostname there, and deploy with `npm run deploy:mine`.
+  // wrangler.local.jsonc, set your own ids/hostname there, and deploy with `wrangler deploy -c wrangler.local.jsonc`.
   "name": "heyflare",
   "main": "src/worker/index.ts",
   "compatibility_date": "2026-06-11",
@@ -25,7 +24,6 @@
   // plus the scheduled-send backstop. Sends themselves fire as Workflow timers (TIMERS binding).
   "triggers": { "crons": ["0 4 * * *"] },
   "vars": {
-    "APP_NAME": "heyflare",
     "WORKER_NAME": "heyflare"
   },
   "ai": {

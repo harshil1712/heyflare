@@ -98,9 +98,6 @@ export function MenuItem({
   );
 }
 
-export function MenuSeparator() {
-  return <div className="my-1 h-px bg-border" role="separator" />;
-}
 export function MenuLabel({ children }: { children: ReactNode }) {
   return <div className="px-2 py-1.5 text-xs text-muted-foreground">{children}</div>;
 }

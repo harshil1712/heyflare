@@ -27,13 +27,6 @@ export function groupMailboxes(domains: { id: string; name: string }[], mailboxe
   return out;
 }
 
-export function domainIndex(groups: DomainGroup[], domainId: string | null | undefined): number {
-  const i = groups.findIndex((g) => g.id === (domainId ?? ""));
-  return i < 0 ? 0 : i;
-}
-export function domainColor(groups: DomainGroup[], domainId: string | null | undefined): string {
-  return DOMAIN_PALETTE[domainIndex(groups, domainId) % DOMAIN_PALETTE.length];
-}
 export function domainName(groups: DomainGroup[], domainId: string | null | undefined): string {
   return groups.find((g) => g.id === domainId)?.name ?? "";
 }

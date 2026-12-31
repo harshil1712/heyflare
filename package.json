@@ -6,14 +6,11 @@
   "scripts": {
     "dev": "vite",
     "dev:worker": "wrangler dev",
-    "prebuild": "node scripts/gen-version.mjs",
     "build": "vite build",
     "check": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit",
     "test": "node scripts/ensure-dist.mjs && vitest run",
     "deploy": "npm run build && wrangler deploy",
-    "vapid": "node scripts/gen-vapid.mjs",
-    "db:migrate:local": "wrangler d1 migrations apply heyflare-db --local",
-    "db:migrate": "wrangler d1 migrations apply heyflare-db --remote"
+    "vapid": "node scripts/gen-vapid.mjs"
   },
   "dependencies": {
     "@block65/webcrypto-web-push": "^2.0.0",
@@ -41,7 +38,6 @@
     "@cloudflare/vitest-plugin": "^1.1.4",
     "@cloudflare/workers-types": "^5.20260831.1",
     "@tailwindcss/vite": "^4.0.0",
-    "@types/dompurify": "^3.0.5",
     "@types/node": "^26.4.1",
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19.2.18",

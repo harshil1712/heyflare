@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import type { AppEnv } from "../env";
-import type { AccountRow, UserRow } from "../db";
-import { now, toMailbox, toUser, safeJson } from "../db";
+import type { LabelRow, UserRow } from "../db";
+import { now, toMailbox, toUser, toLabel, safeJson } from "../db";
 import { hashPassword, verifyPassword } from "../auth";
 import { generateSecret, otpauthUrl, verifyTotp, generateRecoveryCodes, hashRecoveryCode, matchRecoveryCode } from "../totp";
 import type { PasswordChangeBody, RecoveryCodesResponse, TwoFactorCodeBody, TwoFactorDisableBody, TwoFactorSetupResponse, TwoFactorStatus, UserSettings } from "@shared/types";
@@ -10,14 +10,14 @@ const me = new Hono<AppEnv>();
 
 me.get("/", async (c) => {
   const user = c.get("user");
-  const mailboxes = (c.get("accounts") ?? []) as AccountRow[];
+  const mailboxes = c.get("accounts");
   const domains = await c.env.DB.prepare(`SELECT id, name FROM domains WHERE user_id = ? ORDER BY created_at ASC`).bind(user.id).all<{ id: string; name: string }>();
-  const labels = await c.env.DB.prepare(`SELECT * FROM labels WHERE user_id = ? ORDER BY position ASC, name ASC`).bind(user.id).all<any>();
+  const labels = await c.env.DB.prepare(`SELECT * FROM labels WHERE user_id = ? ORDER BY position ASC, name ASC`).bind(user.id).all<LabelRow>();
   return c.json({
     user: toUser(user),
     mailboxes: mailboxes.map(toMailbox),
     domains: domains.results,
-    labels: labels.results.map((l: any) => ({ id: l.id, name: l.name, description: l.description, position: l.position })),
+    labels: labels.results.map(toLabel),
     setup_required: false,
   });
 });
@@ -37,7 +37,11 @@ me.post("/password", async (c) => {
   const body = await c.req.json<PasswordChangeBody>().catch(() => ({}) as any);
   if (!(await verifyPassword(body.current ?? "", user.password_hash))) return c.json({ error: "invalid_credentials" }, 401);
   if ((body.next ?? "").length < 8) return c.json({ error: "password_too_short" }, 400);
-  await c.env.DB.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).bind(await hashPassword(body.next!), user.id).run();
+  await c.env.DB.batch([
+    c.env.DB.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).bind(await hashPassword(body.next!), user.id),
+    // A leaked password also leaks existing sessions — kill every one but the caller's.
+    c.env.DB.prepare(`DELETE FROM sessions WHERE user_id = ? AND id <> ?`).bind(user.id, c.get("sessionId")),
+  ]);
   return c.json({ ok: true, at: now() });
 });
 

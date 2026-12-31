@@ -4,7 +4,7 @@ import type { Address } from "@shared/types";
 import { cn } from "@/lib/utils";
 import { useSuggest } from "../api";
 
-export function parseAddresses(s: string): Address[] {
+function parseAddresses(s: string): Address[] {
   const out: Address[] = [];
   for (const part of s.split(/[,;\n]+/)) {
     const p = part.trim();

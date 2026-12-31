@@ -94,11 +94,9 @@ function humanize(code: string): string {
     message_not_found: "That message isn't here anymore.",
     name_required: "A name is needed.",
     password_too_short: "Use at least 8 characters.",
-    account_disabled: "This account is disabled.",
     endpoint_required: "A push endpoint is needed.",
     invalid_subscription: "That push subscription isn't valid.",
     send_failed: "Couldn't send.",
-    sending_not_configured: "No outbound provider for this address.",
     bad_request: "That request wasn't understood.",
     internal_error: "Something went wrong — try again.",
     migration_failed: "Database update failed.",
@@ -113,7 +111,7 @@ export const api = {
   del: <R>(path: string, body?: unknown) => request<R>("DELETE", path, body),
 };
 
-export function qs(params: Record<string, string | number | undefined | null>): string {
+function qs(params: Record<string, string | number | undefined | null>): string {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== "") p.set(k, String(v));
   const s = p.toString();
@@ -133,7 +131,7 @@ export const keys = {
   search: (q: string) => ["search", q] as const,
 };
 
-export function invalidateMail(qc: QueryClient) {
+function invalidateMail(qc: QueryClient) {
   for (const k of [["threads"], ["thread"], ["counts"], ["search"], ["drafts"], ["me"]]) {
     qc.invalidateQueries({ queryKey: k });
   }
@@ -147,7 +145,7 @@ function* listCaches(qc: QueryClient) {
 }
 
 /** Optimistically drop threads from every list page cache. Returns the removed rows for rollback. */
-export function removeThreadsFromLists(qc: QueryClient, ids: string[]) {
+function removeThreadsFromLists(qc: QueryClient, ids: string[]) {
   const set = new Set(ids);
   const backups: [readonly unknown[], unknown][] = [];
   for (const [key, data] of listCaches(qc)) {
@@ -166,12 +164,12 @@ export function removeThreadsFromLists(qc: QueryClient, ids: string[]) {
   }
   return backups;
 }
-export function restoreListBackups(qc: QueryClient, backups: [readonly unknown[], unknown][]) {
+function restoreListBackups(qc: QueryClient, backups: [readonly unknown[], unknown][]) {
   for (const [key, data] of backups) qc.setQueryData(key, data);
 }
 
 // ---------- Me / counts ----------
-export interface MeResponse {
+interface MeResponse {
   user: T.User | null;
   mailboxes: T.Mailbox[];
   domains: { id: string; name: string }[];
@@ -186,7 +184,7 @@ export function useCounts(enabled = true) {
 }
 
 // ---------- Threads ----------
-export interface ThreadsPage {
+interface ThreadsPage {
   important: T.ThreadSummary[];
   threads: T.ThreadSummary[];
   next_cursor: string | null;
@@ -204,8 +202,7 @@ export function useThreads(scope: { folder: string; mailbox?: string; domain?: s
 export function useThread(id: string | undefined) {
   return useQuery({
     queryKey: keys.thread(id ?? ""),
-    // Always peek: opening a conversation marks it read via an explicit `read` action instead.
-    queryFn: () => api.get<T.ThreadDetail>(`/api/threads/${id}?peek=1`),
+    queryFn: () => api.get<T.ThreadDetail>(`/api/threads/${id}`),
     enabled: !!id,
   });
 }
@@ -222,12 +219,12 @@ export function useSearch(q: string, scope: { mailbox?: string; domain?: string 
 export type ThreadAction = {
   ids: string[];
   action: "move" | "delete" | "read" | "unread" | "spam" | "not_spam" | "label" | "important";
-  folder?: "inbox" | "archive" | "trash";
+  folder?: "inbox" | "archive" | "trash" | "spam";
   label_id?: string | null;
   on?: boolean;
 };
 /** Optimistically patch rows in every list page cache. Returns backups for rollback. */
-export function patchThreadsInLists(qc: QueryClient, ids: string[], patch: Partial<T.ThreadSummary>) {
+function patchThreadsInLists(qc: QueryClient, ids: string[], patch: Partial<T.ThreadSummary>) {
   const set = new Set(ids);
   const backups: [readonly unknown[], unknown][] = [];
   for (const [key, data] of listCaches(qc)) {
@@ -247,7 +244,7 @@ export function patchThreadsInLists(qc: QueryClient, ids: string[], patch: Parti
   return backups;
 }
 
-export interface PrevThreadState {
+interface PrevThreadState {
   folder?: string;
   label_id?: string | null;
   unread?: boolean;
@@ -284,9 +281,7 @@ export function undoActions(a: ThreadAction, prev: Map<string, PrevThreadState>)
     case "move": {
       const out: ThreadAction[] = [];
       for (const [f, ids] of byKey((id) => prev.get(id)?.folder ?? "inbox")) {
-        if (f === "spam") out.push({ ids, action: "spam" });
-        else if (f === "archive" || f === "trash") out.push({ ids, action: "move", folder: f });
-        else out.push({ ids, action: "move", folder: "inbox" });
+        out.push({ ids, action: "move", folder: f === "archive" || f === "trash" || f === "spam" ? f : "inbox" });
       }
       return out;
     }
@@ -351,17 +346,9 @@ export function useSuggest(q: string, enabled = true) {
   });
 }
 
-// ---------- Labels ----------
-export function useLabels(enabled = true) {
-  return useQuery({ queryKey: keys.labels, queryFn: () => api.get<T.Label[]>("/api/labels"), enabled });
-}
-
 // ---------- Drafts ----------
 export function useDrafts() {
   return useQuery({ queryKey: keys.drafts, queryFn: () => api.get<T.Draft[]>("/api/drafts"), refetchInterval: 60_000 });
-}
-export function useDraft(id: string | undefined, enabled = true) {
-  return useQuery({ queryKey: keys.draft(id ?? ""), queryFn: () => api.get<T.Draft>(`/api/drafts/${id}`), enabled: !!id && enabled, retry: 0 });
 }
 
 // ---------- Domains / mailboxes ----------
@@ -369,24 +356,3 @@ export function useDomains(enabled = true) {
   return useQuery({ queryKey: ["domains"], queryFn: () => api.get<T.Domain[]>("/api/domains"), enabled });
 }
 
-export interface SendBody {
-  mailbox_id?: string;
-  thread_id?: string;
-  reply_to_message_id?: string;
-  draft_id?: string;
-  to?: T.Address[];
-  cc?: T.Address[];
-  bcc?: T.Address[];
-  subject?: string;
-  body_html?: string;
-  send_at?: number | null;
-  undo_seconds?: number;
-}
-export interface SendResult {
-  ok: boolean;
-  scheduled?: boolean;
-  undoable?: boolean;
-  draft_id?: string;
-  send_at?: number;
-  thread_id?: string;
-}

@@ -1,6 +1,5 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../env";
-import type { ContactRow } from "../db";
 import type { ContactsSuggestResponse } from "@shared/types";
 import { inClause } from "../db";
 
@@ -12,7 +11,7 @@ const contacts = new Hono<AppEnv>();
  */
 contacts.get("/suggest", async (c) => {
   const db = c.env.DB;
-  const ids: string[] = c.get("accountIds") ?? [];
+  const ids: string[] = c.get("accountIds");
   const sc = inClause(ids);
   const q = (c.req.query("q") ?? "").trim().toLowerCase();
   if (!ids.length) return c.json({ contacts: [] });

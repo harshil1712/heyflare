@@ -35,17 +35,15 @@ React 19 + Vite + Tailwind v4 + shadcn/ui · postal-mime parses inbound mail.
    that's how Email Routing can hand the mail to the Worker. With `CF_API_TOKEN` set
    (Zone → Email Routing → Edit), heyflare enables Email Routing, sets the MX/SPF records, and points the
    catch-all at the Worker by itself — including a guard that never clobbers an existing catch-all unless
-   you confirm the takeover. Without it, follow the DNS records and routing steps shown in Settings.
-4. **Sending:** uses the `send_email` binding when the account has Cloudflare Email Sending enabled;
-   otherwise set `RESEND_API_KEY` as a fallback.
+   you confirm the takeover. `CF_API_TOKEN` is required for domain setup.
+4. **Sending:** outbound mail goes through Cloudflare Email Sending (`send_email` binding) on a paid Workers
+   plan, with the domain onboarded in Email Sending.
 
 ### Secrets (`.dev.vars.example`)
 
 | Name | Why |
 |---|---|
 | `CF_API_TOKEN` | Automatic Email Routing + DNS setup |
-| `SESSION_SECRET` | Session cookie signing |
-| `RESEND_API_KEY` | Fallback for sending when Email Sending isn't enabled |
 | `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | Web Push — `npm run vapid` generates them |
 
 ## Local development
@@ -54,7 +52,6 @@ React 19 + Vite + Tailwind v4 + shadcn/ui · postal-mime parses inbound mail.
 npm ci
 cp .dev.vars.example .dev.vars     # fill in what you need; gitignored
 npm run build
-npx wrangler d1 migrations apply heyflare-db --local -c wrangler.local.jsonc
 npx wrangler dev -c wrangler.local.jsonc --port 8787
 ```
 

@@ -92,8 +92,6 @@ describe("Gmail invisibility", () => {
 
     const me = await (await api(sid, "/me")).json<any>();
     expect(me.mailboxes).toEqual([]);
-    const mbs = await (await api(sid, "/mailboxes")).json<any>();
-    expect(mbs).toEqual([]);
 
     const threads = await (await api(sid, "/threads")).json<any>();
     expect(threads.threads).toEqual([]);
@@ -118,8 +116,7 @@ describe("Gmail invisibility", () => {
     const dom = await seedMailbox(user.id, { provider: "domain" });
     const doomed = await seedThread(dom.id, { bucket: "trash", last_message_at: aged, updated_at: aged });
     const keep = await seedThread(dom.id, { bucket: "inbox", last_message_at: aged, updated_at: aged });
-    const r = await sweepRetention(testEnv());
-    expect(r.deletedThreads).toBe(1);
+    await sweepRetention(testEnv());
     const db = testEnv().DB;
     expect(await db.prepare(`SELECT id FROM threads WHERE id = ?`).bind(old.id).first()).not.toBeNull();
     expect(await db.prepare(`SELECT id FROM threads WHERE id = ?`).bind(doomed.id).first()).toBeNull();
@@ -128,16 +125,34 @@ describe("Gmail invisibility", () => {
 });
 
 describe("GET /threads/:id", () => {
-  it("marks the thread read unless peek=1", async () => {
+  it("returns the thread without marking it read — read is an explicit action", async () => {
     const { sid, mb } = await userWithMailbox();
     const th = await seedThread(mb.id, { unread: 1 });
     await seedMessage(mb.id, th.id, { unread: 1 });
-    const peek = await (await api(sid, `/threads/${th.id}?peek=1`)).json<any>();
-    expect(peek.unread).toBe(true);
     const full = await (await api(sid, `/threads/${th.id}`)).json<any>();
-    expect(full.unread).toBe(false);
+    expect(full.unread).toBe(true);
     const row = await testEnv().DB.prepare(`SELECT unread FROM threads WHERE id = ?`).bind(th.id).first<{ unread: number }>();
-    expect(row!.unread).toBe(0);
+    expect(row!.unread).toBe(1);
+    await api(sid, "/threads/actions", { method: "POST", body: JSON.stringify({ ids: [th.id], action: "read" }) });
+    const row2 = await testEnv().DB.prepare(`SELECT unread FROM threads WHERE id = ?`).bind(th.id).first<{ unread: number }>();
+    expect(row2!.unread).toBe(0);
+  });
+
+  it("a malformed cid: ref does not break the thread view", async () => {
+    const { sid, mb } = await userWithMailbox();
+    const db = testEnv().DB;
+    const th = await seedThread(mb.id);
+    const m = await seedMessage(mb.id, th.id);
+    // `100%_logo@x` is not valid percent-encoding — decodeURIComponent would throw without the guard.
+    await db.prepare(`UPDATE messages SET html_body = ? WHERE id = ?`).bind(`<p>hi</p><img src="cid:100%_logo@x">`, m.id).run();
+    await db
+      .prepare(`INSERT INTO attachments (id, message_id, thread_id, account_id, gmail_attachment_id, filename, mime_type, size, content_id, is_inline, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind("att1", m.id, th.id, mb.id, "att1", "logo.png", "image/png", 10, "logo@x", 1, 1)
+      .run();
+    const r = await api(sid, `/threads/${th.id}`);
+    expect(r.status).toBe(200);
+    const full = await r.json<any>();
+    expect(full.messages[0].html_body).toContain("cid:100%_logo@x");
   });
 
   it("404s on a foreign user's thread", async () => {

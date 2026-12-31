@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { CalendarClock, CalendarDays, Coffee, Moon, Sunrise, Sun } from "lucide-react";
+import { CalendarClock, CalendarDays, Coffee, Sunrise } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
@@ -19,7 +19,7 @@ const fmtHint = (ms: number) => {
   return `${d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}, ${time}`;
 };
 
-export function schedulePresets(): { label: string; at: number; hint: string; icon: React.ReactNode }[] {
+function schedulePresets(): { label: string; at: number; hint: string; icon: React.ReactNode }[] {
   const now = new Date();
   const out: { label: string; at: number; hint: string; icon: React.ReactNode }[] = [];
   const laterToday = at(now, Math.min(now.getHours() + 3, 21));

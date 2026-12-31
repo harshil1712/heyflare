@@ -3,13 +3,13 @@
 import type { Env } from "../env";
 import type { ParsedMessage } from "../mime";
 
-export const TRIAGE_MODEL = "@cf/cloudflare/clef-2";
+const TRIAGE_MODEL = "@cf/cloudflare/clef-2";
 export const SPAM_THRESHOLD = 0.8;
 export const IMPORTANT_THRESHOLD = 2;
 export const LABEL_MIN_PROBABILITY = 0.5;
-export const TRIAGE_BODY_MAX_CHARS = 8_000;
+const TRIAGE_BODY_MAX_CHARS = 8_000;
 /** Triage runs before storage, so slow inference must not hold up delivery. */
-export const TRIAGE_TIMEOUT_MS = 8_000;
+const TRIAGE_TIMEOUT_MS = 8_000;
 
 const NO_LABEL = "none";
 const MAX_LABELS = 20;
@@ -27,7 +27,7 @@ export interface Triage {
   labelId: string | null;
 }
 
-export type TriageInput = Pick<ParsedMessage, "from" | "subject" | "snippet" | "text" | "listUnsubscribe">;
+type TriageInput = Pick<ParsedMessage, "from" | "subject" | "text" | "listUnsubscribe">;
 
 /** Seeded for new owners; 0027_domain_mail.sql seeds the same rows for existing ones. */
 export const DEFAULT_LABELS: { name: string; description: string }[] = [
@@ -53,8 +53,8 @@ function labelKeys(labels: TriageLabel[]): Map<string, TriageLabel> {
   return out;
 }
 
-export function triageState(msg: TriageInput, mailbox: string): string {
-  const body = msg.text.replace(/\s+/g, " ").trim() || msg.snippet.replace(/\s+/g, " ").trim();
+function triageState(msg: TriageInput, mailbox: string): string {
+  const body = msg.text.replace(/\s+/g, " ").trim();
   const from = msg.from.name ? `${msg.from.name} <${msg.from.email}>` : msg.from.email;
   return [
     `From: ${(from || "(unknown)").slice(0, 320)}`,
@@ -69,7 +69,6 @@ const within = (v: unknown, max: number): number | null => (typeof v === "number
 
 /** Classify one inbound message. Any failure returns an untriaged result, so mail still reaches the inbox. */
 export async function triage(env: Env, msg: TriageInput, mailbox: string, labels: TriageLabel[]): Promise<Triage> {
-  if (!env.AI) return NOT_TRIAGED;
   const keys = labelKeys(labels);
   const questions: Record<string, unknown> = {
     spam: {

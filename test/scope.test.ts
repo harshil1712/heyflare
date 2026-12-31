@@ -36,23 +36,23 @@ describe("scope + ownership", () => {
     expect((await api(sid2, `/mailboxes/${mb.id}`, { method: "DELETE" })).status).toBe(404);
     // Domain row
     expect((await api(sid2, `/domains/${crypto.randomUUID()}`, { method: "PATCH", body: "{}" })).status).toBe(404);
-    // Send from a foreign mailbox
-    const r = await api(sid2, "/send", { method: "POST", body: JSON.stringify({ mailbox_id: mb.id, to: ["a@b.c"], subject: "x", body_html: "y" }) });
-    expect(r.status).toBe(400);
+    // Send a foreign draft
+    const r = await api(sid2, "/send", { method: "POST", body: JSON.stringify({ draft_id: draft.id }) });
+    expect(r.status).toBe(404);
   });
 
   it("labels are owner-wide but scoped to the owner", async () => {
     const { sid, sid2, user, mb } = await setup();
     const created = await (await api(sid, "/labels", { method: "POST", body: JSON.stringify({ name: "Work", description: "job stuff" }) })).json<any>();
-    const list = await (await api(sid, "/labels")).json<any[]>();
-    expect(list.some((l) => l.id === created.id)).toBe(true);
+    const { labels: list } = await (await api(sid, "/me")).json<any>();
+    expect(list.some((l: any) => l.id === created.id)).toBe(true);
     // Other user cannot see/patch/delete it.
     expect((await api(sid2, `/labels/${created.id}`, { method: "PATCH", body: "{}" })).status).toBe(404);
     expect((await api(sid2, `/labels/${created.id}`, { method: "DELETE" })).status).toBe(404);
     // But it applies to threads in any of the owner's mailboxes.
     const th = await seedThread(mb.id);
     await api(sid, "/threads/actions", { method: "POST", body: JSON.stringify({ ids: [th.id], action: "label", label_id: created.id }) });
-    const detail = await (await api(sid, `/threads/${th.id}?peek=1`)).json<any>();
+    const detail = await (await api(sid, `/threads/${th.id}`)).json<any>();
     expect(detail.label_id).toBe(created.id);
   });
 });

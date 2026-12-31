@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { testEnv, seedUser, seedMailbox, insertSession, api } from "./helpers";
+import { testEnv, seedUser, seedMailbox, insertSession, api, receive } from "./helpers";
 
 function rawMail(attachmentBytes: Uint8Array): string {
   let bin = "";
@@ -35,22 +35,101 @@ describe("large inbound attachments", () => {
     const user = await seedUser();
     const sid = await insertSession(user.id);
     const mb = await seedMailbox(user.id, { email: "me@example.com" });
-    const { parseInbound, deliverInbound } = await import("../src/worker/inbound");
+    const { parseInbound } = await import("../src/worker/mime");
     const bytes = new Uint8Array(1_200_000);
     for (let i = 0; i < bytes.length; i += 65536) crypto.getRandomValues(bytes.subarray(i, i + 65536));
     const parsed = await parseInbound(rawMail(bytes), "sender@example.com", "me@example.com");
-    const r = await deliverInbound(env, mb, parsed);
-    expect(r.added).toBe(1);
+    const th = await receive(env, mb, parsed);
+    expect(th).not.toBeNull();
     const att = await env.DB.prepare(`SELECT a.* FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.account_id = ?`).bind(mb.id).first<any>();
     expect(att.size).toBe(1_200_000);
-    expect(att.r2_key).toBe(`att/${mb.id}/${att.id}`);
-    expect(await env.ATTACHMENTS!.get(att.r2_key)).not.toBeNull();
-    // Nothing in D1 for it.
-    expect(await env.DB.prepare(`SELECT attachment_id FROM attachment_blobs WHERE attachment_id = ?`).bind(att.id).first()).toBeNull();
+    // Deterministic key — no r2_key column needed.
+    expect(await env.ATTACHMENTS.get(`att/${mb.id}/${att.id}`)).not.toBeNull();
     // Download through the route.
     const res = await api(sid, `/messages/${att.message_id}/attachments/${att.id}`);
     expect(res.status).toBe(200);
     const got = new Uint8Array(await res.arrayBuffer());
     expect(got).toEqual(bytes);
+  });
+  it("deleting two threads that each have an attachment removes both R2 objects", async () => {
+    const env = testEnv();
+    const user = await seedUser();
+    const sid = await insertSession(user.id);
+    const mb = await seedMailbox(user.id, { email: "me@example.com" });
+    const { makeParsed } = await import("./helpers");
+    const keys: string[] = [];
+    const ids: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      const th = await receive(
+        env,
+        mb,
+        makeParsed({ attachments: [{ filename: `f${i}.pdf`, mimeType: "application/pdf", contentId: "", isInline: false, bytes: new Uint8Array(10 + i) }] })
+      );
+      ids.push(th!.id);
+      const att = await env.DB.prepare(`SELECT id, account_id FROM attachments WHERE thread_id = ?`).bind(th!.id).first<any>();
+      keys.push(`att/${att.account_id}/${att.id}`);
+      expect(await env.ATTACHMENTS.get(keys[i])).not.toBeNull();
+    }
+    await env.DB.batch(ids.map((id) => env.DB.prepare(`UPDATE threads SET bucket = 'trash' WHERE id = ?`).bind(id)));
+    const r = await api(sid, "/threads/actions", { method: "POST", body: JSON.stringify({ ids, action: "delete" }) });
+    expect((await r.json<any>()).count).toBe(2);
+    for (const k of keys) expect(await env.ATTACHMENTS.get(k)).toBeNull();
+  });
+});
+
+describe("handleInboundEmail failure modes", () => {
+  function fakeMessage(raw: string, opts: { to?: string; rawSize?: number } = {}) {
+    const rejected: string[] = [];
+    return {
+      rejected,
+      msg: {
+        from: "sender@example.com",
+        to: opts.to ?? "me@example.com",
+        headers: new Headers(),
+        raw: new ReadableStream({ start: (ctl) => { ctl.enqueue(new TextEncoder().encode(raw)); ctl.close(); } }),
+        rawSize: opts.rawSize ?? new TextEncoder().encode(raw).length,
+        setReject: (r: string) => rejected.push(r),
+      },
+    };
+  }
+
+  const simple = ["From: a@x.com", "To: me@example.com", "Subject: hi", "Message-ID: <s1@x>", "", "body"].join("\r\n");
+
+  it("too-large mail is permanently rejected", async () => {
+    const env = testEnv();
+    await seedUser();
+    const { handleInboundEmail } = await import("../src/worker/inbound");
+    const { msg, rejected } = fakeMessage(simple, { rawSize: 26 * 1024 * 1024 });
+    await handleInboundEmail(msg, env);
+    expect(rejected.length).toBe(1);
+  });
+
+  it("mail to an unknown address is permanently rejected", async () => {
+    const env = testEnv();
+    const user = await seedUser();
+    await seedMailbox(user.id, { email: "me@example.com" });
+    const { handleInboundEmail } = await import("../src/worker/inbound");
+    const { msg, rejected } = fakeMessage(simple, { to: "ghost@example.com" });
+    await handleInboundEmail(msg, env);
+    expect(rejected).toEqual(["550 5.1.1 No such mailbox"]);
+  });
+
+  it("a storage failure throws instead of setReject and leaves no rows", async () => {
+    const env = testEnv();
+    const user = await seedUser();
+    const mb = await seedMailbox(user.id, { email: "me@example.com" });
+    const { handleInboundEmail } = await import("../src/worker/inbound");
+    const { msg, rejected } = fakeMessage(simple);
+    const real = env.DB.batch.bind(env.DB);
+    env.DB.batch = (() => Promise.reject(new Error("d1 down"))) as typeof env.DB.batch;
+    await expect(handleInboundEmail(msg, env)).rejects.toThrow("d1 down");
+    env.DB.batch = real;
+    expect(rejected).toEqual([]);
+    expect(await env.DB.prepare(`SELECT COUNT(*) AS n FROM messages`).first<{ n: number }>()).toEqual({ n: 0 });
+    // The redelivered copy stores once.
+    const again = fakeMessage(simple);
+    await handleInboundEmail(again.msg, env);
+    expect(again.rejected).toEqual([]);
+    expect(await env.DB.prepare(`SELECT COUNT(*) AS n FROM messages WHERE account_id = ?`).bind(mb.id).first<{ n: number }>()).toEqual({ n: 1 });
   });
 });

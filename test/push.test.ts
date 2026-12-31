@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { testEnv, seedUser, seedMailbox, makeParsed, addr } from "./helpers";
+import { testEnv, seedUser, seedMailbox, makeParsed, addr, receive } from "./helpers";
 
 // buildPushPayload needs real VAPID keys; the encryption itself is not what we're testing.
 vi.mock("@block65/webcrypto-web-push", () => ({
@@ -34,34 +34,27 @@ describe("push notifications", () => {
     const user = await seedUser();
     const mb = await seedMailbox(user.id, { email: "me@example.com" });
     await subscription(env, user.id);
-    const { ingestParsed } = await import("../src/worker/ingest");
-    await ingestParsed(env, mb, [makeParsed({ externalId: "r1", threadId: "t1", from: addr("pal@x.com", "Pal"), subject: "chat" })]);
+    const first = (await receive(env, mb, makeParsed({ messageId: "<orig@x>", from: addr("pal@x.com", "Pal"), subject: "chat" })))!;
     expect(sent.length).toBe(1);
     const payload = JSON.parse(sent[0].body);
     expect(payload.message.data.title).toBe("Pal");
     expect(payload.message.data.body).toBe("chat · example.com");
-    expect(payload.message.data.data.url).toMatch(/^\/t\//);
-    const threadId = (await env.DB.prepare(`SELECT id FROM threads WHERE account_id = ?`).bind(mb.id).first<{ id: string }>())!.id;
+    expect(payload.message.data.url).toBe(`/t/${first.id}`);
     // Second message on the same thread still pushes (replies too — no cooldown).
-    await ingestParsed(env, mb, [makeParsed({ externalId: "r2", threadId: "t1", from: addr("pal@x.com", "Pal"), subject: "chat" })]);
+    await receive(env, mb, makeParsed({ inReplyTo: "<orig@x>", from: addr("pal@x.com", "Pal"), subject: "chat" }));
     expect(sent.length).toBe(2);
     const p2 = JSON.parse(sent[1].body);
-    expect(p2.message.data.data.url).toBe(`/t/${threadId}`);
-    expect(p2.message.data.badge).toBe(1);
+    expect(p2.message.data.url).toBe(`/t/${first.id}`);
   });
 
-  it("collapses several deliveries into 'N new messages'", async () => {
+  it("each delivery pushes its own notification", async () => {
     const env = testEnv();
     const user = await seedUser();
     const mb = await seedMailbox(user.id, { email: "me@example.com" });
     await subscription(env, user.id);
-    const { ingestParsed } = await import("../src/worker/ingest");
-    await ingestParsed(env, mb, [
-      makeParsed({ externalId: "m1", threadId: "t1", from: addr("a@x.com", "A") }),
-      makeParsed({ externalId: "m2", threadId: "t2", from: addr("b@x.com", "B") }),
-    ]);
-    expect(sent.length).toBe(1);
-    expect(JSON.parse(sent[0].body).message.data.title).toBe("2 new messages");
+    await receive(env, mb, makeParsed({ from: addr("a@x.com", "A") }));
+    await receive(env, mb, makeParsed({ from: addr("b@x.com", "B") }));
+    expect(sent.length).toBe(2);
   });
 
   it("no push without subscriptions or when the thread went to spam", async () => {
@@ -70,8 +63,7 @@ describe("push notifications", () => {
     const mb = await seedMailbox(user.id, { email: "me@example.com" });
     const { seedContact } = await import("./helpers");
     await seedContact(mb.id, "sender@example.com", "blocked");
-    const { ingestParsed } = await import("../src/worker/ingest");
-    await ingestParsed(env, mb, [makeParsed({ externalId: "m1", threadId: "t1" })]);
+    await receive(env, mb, makeParsed());
     expect(sent.length).toBe(0);
   });
 
@@ -86,12 +78,12 @@ describe("push notifications", () => {
     await env.DB.prepare(
       `INSERT INTO drafts (id, account_id, to_json, cc_json, bcc_json, subject, body_html, send_at, status, created_at, updated_at) VALUES (?, ?, '[]', '[]', '[]', 'Hi there', 'b', ?, 'scheduled', 1, 1)`
     ).bind(draftId, mb.id, at).run();
-    const { sendScheduledDraft } = await import("../src/worker/send");
-    await sendScheduledDraft(env, draftId, at);
+    const { processScheduledSends } = await import("../src/worker/send");
+    await processScheduledSends(env);
     expect(sent.length).toBe(1);
     const payload = JSON.parse(sent[0].body);
     expect(payload.message.data.title).toContain("Couldn't send");
     expect(payload.message.data.title).toContain("Hi there");
-    expect(payload.message.data.data.url).toBe("/drafts");
+    expect(payload.message.data.url).toBe("/drafts");
   });
 });

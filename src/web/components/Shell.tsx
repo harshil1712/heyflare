@@ -19,7 +19,7 @@ import { useKeys } from "../lib/keys";
 import { Modal } from "./Modal";
 import { Kbd } from "@/components/ui/kbd";
 
-export const FOLDER_LINKS = [
+const FOLDER_LINKS = [
   { path: "/", folder: "inbox", label: "Inbox", icon: Inbox },
   { path: "/drafts", folder: "drafts", label: "Drafts", icon: FileEdit },
   { path: "/scheduled", folder: "scheduled", label: "Scheduled", icon: Send },
@@ -226,7 +226,7 @@ const SHORTCUTS: [string, string][] = [
   ["?", "This help"],
 ];
 
-export function ShortcutHelp({ open, onClose }: { open: boolean; onClose: () => void }) {
+function ShortcutHelp({ open, onClose }: { open: boolean; onClose: () => void }) {
   return (
     <Modal open={open} onClose={onClose} title="Keyboard shortcuts" size="sm">
       <div className="grid gap-1.5">

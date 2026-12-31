@@ -7,7 +7,6 @@ export interface User {
   id: string;
   email: string;
   name: string;
-  disabled: boolean;
   settings: UserSettings;
   created_at: number;
   two_factor_enabled?: boolean;
@@ -126,32 +125,15 @@ export interface Counts {
   by_mailbox: Record<string, number>;
 }
 
-export interface ApiError {
-  error: string;
-}
-
-export interface DnsRecord {
-  type: string;
-  name: string;
-  content: string;
-  priority?: number;
-}
-
 export interface Domain {
   id: string;
   name: string;
-  zone_id: string | null;
   status: "pending" | "active" | "error";
-  routing: "unconfigured" | "enabled" | "manual";
-  sending: "cloudflare" | "resend" | "none";
   catch_all_account_id: string | null;
   error: string | null;
   /** Present on POST /domains and /verify when the catch-all points elsewhere but mail still reaches us. */
   notice?: string | null;
-  dns: DnsRecord[];
-  instructions: string[];
   mailboxes: Mailbox[];
-  created_at: number;
 }
 
 export interface TwoFactorStatus {
@@ -200,7 +182,4 @@ export interface SearchResult {
   threads: ThreadSummary[];
   /** Next page number, or null when this is the last page. */
   next: number | null;
-  q: string;
-  mode?: string;
-  highlights: { thread_id: string; snippet: string | null }[];
 }

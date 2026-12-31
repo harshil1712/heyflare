@@ -48,7 +48,7 @@ export function useActionToast() {
   };
 }
 
-export function ThreadRow({
+function ThreadRow({
   t,
   groups,
   labels,
@@ -201,7 +201,7 @@ export function ListSkeleton({ n = 8 }: { n?: number }) {
   );
 }
 
-export function EmptyList({ children }: { children: React.ReactNode }) {
+function EmptyList({ children }: { children: React.ReactNode }) {
   return <div className="flex-1 flex items-center justify-center p-8 text-sm text-muted-foreground text-center">{children}</div>;
 }
 

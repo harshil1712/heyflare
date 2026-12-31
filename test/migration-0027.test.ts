@@ -62,7 +62,7 @@ async function populatedUpgrade() {
       await db
         .prepare(
           `INSERT INTO threads (id, account_id, gmail_thread_id, subject, snippet, bucket, seen, unread, participants_json, last_from_email, last_from_name, message_count, first_message_at, last_message_at, is_sent_only, created_at, updated_at)
-           VALUES (?, ?, ?, 's', 'sn', ?, ?, 0, '[]', 'x@y.z', 'X', 1, ?, ?, 0, ?, ?)`
+           VALUES (?, ?, ?, 's', 'sn', ?, ?, 1, '[]', 'x@y.z', 'X', 1, ?, ?, 0, ?, ?)`
         )
         .bind(`th-${bucket}-${seen}`, accId, `gt-${bucket}-${seen}`, bucket, seen, t, t + i, t, t)
         .run();
@@ -103,12 +103,14 @@ describe("migration 0027_domain_mail", () => {
     expect(new Set(rows.results.map((r) => r.bucket))).toEqual(new Set(["inbox", "spam", "trash"]));
   });
 
-  it("folds seen into unread and remaps contact statuses", async () => {
+  it("marks spam and trash threads read and remaps contact statuses", async () => {
     const { accId } = await populatedUpgrade();
-    const th = await up().prepare(`SELECT id, unread FROM threads WHERE account_id = ? ORDER BY id`).bind(accId).all<any>();
+    // Every seeded thread was unread; only spam/trash get marked read, so old junk doesn't
+    // light up a badge. Inbox/archive unread state is already right in prod and stays as stored.
+    const th = await up().prepare(`SELECT id, bucket, unread FROM threads WHERE account_id = ?`).bind(accId).all<{ id: string; bucket: string; unread: number }>();
     for (const r of th.results) {
-      const seen = r.id.endsWith("-1") ? 1 : 0;
-      expect(r.unread).toBe(seen ? 0 : 1);
+      const junk = r.bucket === "spam" || r.bucket === "trash";
+      expect(r.unread, r.id).toBe(junk ? 0 : 1);
     }
     const c = await up().prepare(`SELECT screen_status FROM contacts WHERE account_id = ? ORDER BY email`).bind(accId).all<{ screen_status: string }>();
     expect(c.results.map((r) => r.screen_status).sort()).toEqual(["allowed", "allowed", "allowed", "blocked", "pending"]);
@@ -121,26 +123,29 @@ describe("migration 0027_domain_mail", () => {
     expect(labels.results.map((l) => l.description)).toEqual(DEFAULT_LABELS.map((l) => l.description));
   });
 
-  it("drops the counters triggers/tables and leaves a working schema", async () => {
+  it("drops FTS, counters and dead tables and leaves a working schema", async () => {
     const { accId } = await populatedUpgrade();
     const db = up();
-    const trig = await db.prepare(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'counts_%'`).all();
-    expect(trig.results).toEqual([]);
-    for (const tbl of ["counters", "bundles", "api_tokens", "push_notify_log", "thread_labels", "screener_senders"]) {
+    const trig = await db.prepare(`SELECT name FROM sqlite_master WHERE type = 'trigger'`).all<{ name: string }>();
+    expect(trig.results.map((r) => r.name).filter((n) => n.startsWith("counts_") || n.includes("_fts_"))).toEqual([]);
+    for (const tbl of ["counters", "bundles", "api_tokens", "push_notify_log", "thread_labels", "screener_senders",
+      "threads_fts", "messages_fts", "attachment_blobs", "oauth_states", "app_secrets", "address_book", "brand_logos"]) {
       expect(await db.prepare(`SELECT name FROM sqlite_master WHERE name = ?`).bind(tbl).first()).toBeNull();
     }
-    // Insert / update / delete still work (no stale triggers on threads).
+    // Insert / update / delete still work (no stale triggers on threads/messages).
     const tid = crypto.randomUUID();
     const t = Date.now();
     await db
       .prepare(`INSERT INTO threads (id, account_id, gmail_thread_id, subject, snippet, bucket, participants_json, last_from_email, last_from_name, message_count, first_message_at, last_message_at, is_sent_only, created_at, updated_at) VALUES (?, ?, ?, 's', 'sn', 'inbox', '[]', 'x@y.z', 'X', 1, ?, ?, 0, ?, ?)`)
       .bind(tid, accId, `gt-${tid}`, t, t, t, t)
       .run();
+    await db
+      .prepare(`INSERT INTO messages (id, account_id, thread_id, gmail_message_id, from_email, to_json, cc_json, bcc_json, subject, date, snippet, text_body, html_body, is_from_me, unread, message_id_header, in_reply_to, references_header, list_unsubscribe, gmail_labels_json, has_attachments, trackers_json, size_estimate, created_at)
+        VALUES (?, ?, ?, 'gm-new', 'x@y.z', '[]', '[]', '[]', 's', ?, 'sn', 'body', '', 0, 0, '<m@x>', '', '', '', '[]', 0, '[]', 0, ?)`)
+      .bind(crypto.randomUUID(), accId, tid, t, t)
+      .run();
     await db.prepare(`UPDATE threads SET bucket = 'archive' WHERE id = ?`).bind(tid).run();
     await db.prepare(`DELETE FROM threads WHERE id = ?`).bind(tid).run();
-    // FTS still indexes messages.
-    const fts = await db.prepare(`SELECT COUNT(*) AS n FROM messages_fts WHERE messages_fts MATCH 'keyword'`).first<{ n: number }>();
-    expect(fts!.n).toBeGreaterThan(0);
   });
 
   it("is a no-op on an already-migrated database", async () => {
