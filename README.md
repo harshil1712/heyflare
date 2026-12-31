@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-black)](LICENSE)
 
 A self-hosted, multi-domain email client that runs entirely on Cloudflare. Add the domains you own,
-create addresses on them, and read everything in one calm inbox. Single owner, minimal monochrome UI,
+create addresses on them, and read everything in one calm inbox. Single owner,
 no external services beyond Cloudflare itself.
 
 ## Features
@@ -24,7 +24,7 @@ no external services beyond Cloudflare itself.
 ## Stack
 
 Cloudflare Workers (Hono) + D1 + R2 + Workers AI + Workflows (send timers) + Email Routing/Sending + Web Push ·
-React 19 + Vite + Tailwind v4 + shadcn/ui · postal-mime parses inbound mail.
+React 19 + Vite + Tailwind v4 + Cloudflare Kumo (with Phosphor icons) · postal-mime parses inbound mail.
 
 ## Deploy
 

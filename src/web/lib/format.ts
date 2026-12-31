@@ -1,12 +1,7 @@
-// Timestamps from the API are treated as ms; values that look like seconds are upscaled.
-function toMs(n: number): number {
-  return n < 1e12 ? n * 1000 : n;
-}
-
 const DAY = 86_400_000;
 
 export function fmtTime(n: number): string {
-  const d = new Date(toMs(n));
+  const d = new Date(n);
   const now = new Date();
   const sameDay = d.toDateString() === now.toDateString();
   if (sameDay) return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -17,12 +12,11 @@ export function fmtTime(n: number): string {
 }
 
 export function fmtFull(n: number): string {
-  const d = new Date(toMs(n));
-  return d.toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+  return new Date(n).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
 export function fmtDate(n: number): string {
-  return new Date(toMs(n)).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+  return new Date(n).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
 }
 
 export function fmtSize(bytes: number): string {

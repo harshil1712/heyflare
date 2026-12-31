@@ -1,12 +1,23 @@
 import { useEffect, useMemo, useState } from "react";
-import { NavLink, Route, Routes, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { Archive, ChevronDown, FileEdit, Globe, Inbox, Mail, Menu as MenuIcon, PenSquare, Search, Send, Settings, Tag, Trash2, TriangleAlert } from "lucide-react";
+import { Route, Routes, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import {
+  ArchiveIcon,
+  EnvelopeIcon,
+  GlobeIcon,
+  TrayIcon,
+  MagnifyingGlassIcon,
+  NotePencilIcon,
+  GearSixIcon,
+  PaperPlaneTiltIcon,
+  PencilSimpleIcon,
+  TagIcon,
+  WarningIcon,
+  TrashIcon,
+} from "@phosphor-icons/react";
+import { Button, LayerDialog, Sidebar, cn, useSidebar } from "@cloudflare/kumo";
 import { useCounts, useMe } from "../api";
-import { cn } from "@/lib/utils";
 import { groupMailboxes, type DomainGroup } from "../lib/domains";
 import { DomainTile } from "./DomainTile";
-import { Button } from "@/components/ui/button";
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { useCompose } from "../App";
 import FolderPage from "../pages/FolderPage";
 import ThreadPage from "../pages/ThreadPage";
@@ -16,17 +27,16 @@ import ScheduledPage from "../pages/ScheduledPage";
 import SettingsPage from "../pages/SettingsPage";
 import NotFound from "../pages/NotFound";
 import { useKeys } from "../lib/keys";
-import { Modal } from "./Modal";
-import { Kbd } from "@/components/ui/kbd";
+import { syncAppBadge } from "../lib/push";
 
 const FOLDER_LINKS = [
-  { path: "/", folder: "inbox", label: "Inbox", icon: Inbox },
-  { path: "/drafts", folder: "drafts", label: "Drafts", icon: FileEdit },
-  { path: "/scheduled", folder: "scheduled", label: "Scheduled", icon: Send },
-  { path: "/sent", folder: "sent", label: "Sent", icon: Mail },
-  { path: "/archive", folder: "archive", label: "Archive", icon: Archive },
-  { path: "/spam", folder: "spam", label: "Spam", icon: TriangleAlert },
-  { path: "/trash", folder: "trash", label: "Trash", icon: Trash2 },
+  { path: "/", folder: "inbox", label: "Inbox", icon: TrayIcon },
+  { path: "/drafts", folder: "drafts", label: "Drafts", icon: NotePencilIcon },
+  { path: "/scheduled", folder: "scheduled", label: "Scheduled", icon: PaperPlaneTiltIcon },
+  { path: "/sent", folder: "sent", label: "Sent", icon: EnvelopeIcon },
+  { path: "/archive", folder: "archive", label: "Archive", icon: ArchiveIcon },
+  { path: "/spam", folder: "spam", label: "Spam", icon: WarningIcon },
+  { path: "/trash", folder: "trash", label: "Trash", icon: TrashIcon },
 ] as const;
 
 export function useGroups(): DomainGroup[] {
@@ -56,21 +66,16 @@ export function useFilters() {
 
 function CountBadge({ n }: { n: number }) {
   if (!n) return null;
-  return <span className="ml-auto text-xs tnum text-muted-foreground">{n}</span>;
+  return <Sidebar.MenuBadge>{n}</Sidebar.MenuBadge>;
 }
 
-function SidebarContent({ groups, onNavigate }: { groups: DomainGroup[]; onNavigate?: () => void }) {
+function SidebarNav({ groups }: { groups: DomainGroup[] }) {
   const counts = useCounts();
   const me = useMe();
   const filters = useFilters();
   const compose = useCompose();
-  const [openDomain, setOpenDomain] = useState<string | null>(null);
+  const loc = useLocation();
   const c = counts.data;
-
-  const goFilter = (patch: { domain?: string; mailbox?: string }) => {
-    filters.patch(patch);
-    onNavigate?.();
-  };
 
   const keepParams = () => {
     const p = new URLSearchParams();
@@ -83,128 +88,110 @@ function SidebarContent({ groups, onNavigate }: { groups: DomainGroup[]; onNavig
   };
 
   const countsFor = (g: DomainGroup) => g.mailboxes.reduce((n, m) => n + (c?.by_mailbox[m.id] ?? 0), 0);
+  const folderCount = (folder: string) =>
+    folder === "inbox" ? (c?.inbox ?? 0) : folder === "spam" ? (c?.spam ?? 0) : folder === "drafts" ? (c?.drafts ?? 0) : folder === "scheduled" ? (c?.scheduled ?? 0) : 0;
 
   return (
-    <div className="flex h-full flex-col bg-sidebar">
-      <div className="px-4 pt-4 pb-3">
-        <div className="text-sm font-semibold mb-3">heyflare</div>
-        <Button className="w-full gap-2" onClick={() => { onNavigate?.(); compose.open({ mailbox_id: filters.mailbox }); }}>
-          <PenSquare className="size-4" /> Compose
+    <>
+      <Sidebar.Header>
+        <span className="text-base font-semibold">heyflare</span>
+      </Sidebar.Header>
+      <Sidebar.Content>
+        <Button variant="primary" icon={PencilSimpleIcon} className="m-2" onClick={() => compose.open({ mailbox_id: filters.mailbox })}>
+          Compose
         </Button>
-      </div>
-      <nav className="flex-1 overflow-y-auto px-2 pb-4 space-y-4">
-        <div className="space-y-0.5">
-          <NavLink
-            to={{ pathname: "/search", search: keepParams() }}
-            onClick={onNavigate}
-            className={({ isActive }) =>
-              cn("flex items-center gap-2.5 h-8 px-2 rounded-md text-[13px] hover:bg-sidebar-accent", isActive && "bg-sidebar-accent font-medium")
-            }
-          >
-            <Search className="size-4 text-muted-foreground" />
-            <span className="flex-1 truncate">Search</span>
-          </NavLink>
-          {FOLDER_LINKS.map(({ path, folder, label, icon: Icon }) => (
-            <NavLink
-              key={path}
-              to={{ pathname: path, search: keepParams() }}
-              onClick={onNavigate}
-              className={({ isActive }) =>
-                cn("flex items-center gap-2.5 h-8 px-2 rounded-md text-[13px] hover:bg-sidebar-accent", isActive && "bg-sidebar-accent font-medium")
-              }
-            >
-              <Icon className="size-4 text-muted-foreground" />
-              <span className="flex-1 truncate">{label}</span>
-              {folder === "inbox" && <CountBadge n={c?.inbox ?? 0} />}
-              {folder === "spam" && <CountBadge n={c?.spam ?? 0} />}
-              {folder === "drafts" && <CountBadge n={c?.drafts ?? 0} />}
-              {folder === "scheduled" && <CountBadge n={c?.scheduled ?? 0} />}
-            </NavLink>
-          ))}
-        </div>
+        <Sidebar.Group>
+          <Sidebar.Menu>
+            <Sidebar.MenuButton icon={MagnifyingGlassIcon} href={`/search${keepParams()}`} active={loc.pathname.startsWith("/search")}>
+              Search
+            </Sidebar.MenuButton>
+            {FOLDER_LINKS.map(({ path, folder, label, icon }) => (
+              <Sidebar.MenuButton
+                key={path}
+                icon={icon}
+                href={`${path}${keepParams()}`}
+                active={path === "/" ? loc.pathname === "/" || loc.pathname.startsWith("/inbox") || loc.pathname.startsWith("/t/") : loc.pathname.startsWith(path)}
+              >
+                <span className="flex-1 truncate">{label}</span>
+                <CountBadge n={folderCount(folder)} />
+              </Sidebar.MenuButton>
+            ))}
+          </Sidebar.Menu>
+        </Sidebar.Group>
 
         {groups.length > 0 && (
-          <div>
-            <div className="px-2 pb-1 text-xs text-muted-foreground">Domains</div>
-            <button
-              className="flex w-full items-center gap-2.5 h-8 px-2 rounded-md text-[13px] hover:bg-sidebar-accent"
-              onClick={() => goFilter({ domain: undefined, mailbox: undefined })}
-            >
-              <Globe className="size-4 text-muted-foreground" />
-              <span className="flex-1 text-left truncate">All domains</span>
-            </button>
-            {groups.map((g) => {
-              const many = g.mailboxes.length > 1;
-              const open = openDomain === g.id || filters.domain === g.id;
-              return (
-                <div key={g.id || "other"}>
-                  <div className={cn("flex w-full items-center gap-1 h-8 px-2 rounded-md text-[13px] hover:bg-sidebar-accent", filters.domain === g.id && "bg-sidebar-accent font-medium")}>
-                    <button
-                      className="flex items-center gap-2.5 flex-1 min-w-0"
-                      onClick={() => {
-                        if (many) setOpenDomain(open ? null : g.id);
-                        goFilter({ domain: g.id || undefined, mailbox: undefined });
-                      }}
-                    >
-                      <DomainTile name={g.name} index={groups.indexOf(g)} />
-                      <span className="flex-1 text-left truncate">{g.name || "Other"}</span>
+          <Sidebar.Group>
+            <Sidebar.GroupLabel>Domains</Sidebar.GroupLabel>
+            <Sidebar.Menu>
+              <Sidebar.MenuButton icon={GlobeIcon} active={!filters.domain && !filters.mailbox} onClick={() => filters.patch({ domain: undefined, mailbox: undefined })}>
+                All domains
+              </Sidebar.MenuButton>
+              {groups.map((g, gi) => {
+                const many = g.mailboxes.length > 1;
+                const tile = <DomainTile name={g.name} index={gi} size={16} />;
+                if (!many) {
+                  return (
+                    <Sidebar.MenuButton key={g.id} icon={tile} active={filters.domain === g.id || filters.mailbox === g.mailboxes[0]?.id} onClick={() => filters.patch({ domain: g.id, mailbox: undefined })}>
+                      <span className="flex-1 truncate">{g.name}</span>
                       <CountBadge n={countsFor(g)} />
-                    </button>
-                    {many && (
-                      <button
-                        aria-label={`${open ? "Collapse" : "Expand"} ${g.name}`}
-                        className="p-1 text-muted-foreground"
-                        onClick={() => setOpenDomain(open ? null : g.id)}
-                      >
-                        <ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />
-                      </button>
-                    )}
-                  </div>
-                  {many && open && (
-                    <div className="ml-4 space-y-0.5">
-                      {g.mailboxes.map((m) => (
-                        <button
-                          key={m.id}
-                          className={cn("flex w-full items-center gap-2 h-7 px-2 rounded-md text-[13px] hover:bg-sidebar-accent", filters.mailbox === m.id && "bg-sidebar-accent font-medium")}
-                          onClick={() => goFilter({ domain: g.id || undefined, mailbox: m.id })}
-                        >
-                          <span className="flex-1 text-left truncate font-mono text-xs">{m.email}</span>
-                          <CountBadge n={c?.by_mailbox[m.id] ?? 0} />
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+                    </Sidebar.MenuButton>
+                  );
+                }
+                return (
+                  <Sidebar.MenuItem key={g.id}>
+                    <Sidebar.Collapsible defaultOpen={!!filters.domain && filters.domain === g.id}>
+                      <Sidebar.CollapsibleTrigger
+                        render={
+                          <Sidebar.MenuButton
+                            icon={tile}
+                            active={filters.domain === g.id}
+                            onClick={() => filters.patch({ domain: g.id, mailbox: undefined })}
+                          >
+                            <span className="flex-1 truncate">{g.name}</span>
+                            <CountBadge n={countsFor(g)} />
+                            <Sidebar.MenuChevron />
+                          </Sidebar.MenuButton>
+                        }
+                      />
+                      <Sidebar.CollapsibleContent>
+                        <Sidebar.MenuSub>
+                          {g.mailboxes.map((m) => (
+                            <Sidebar.MenuSubButton key={m.id} active={filters.mailbox === m.id} onClick={() => filters.patch({ domain: g.id, mailbox: m.id })}>
+                              <span className="flex-1 truncate font-mono text-xs">{m.email}</span>
+                              <CountBadge n={c?.by_mailbox[m.id] ?? 0} />
+                            </Sidebar.MenuSubButton>
+                          ))}
+                        </Sidebar.MenuSub>
+                      </Sidebar.CollapsibleContent>
+                    </Sidebar.Collapsible>
+                  </Sidebar.MenuItem>
+                );
+              })}
+            </Sidebar.Menu>
+          </Sidebar.Group>
         )}
 
         {(me.data?.labels.length ?? 0) > 0 && (
-          <div>
-            <div className="px-2 pb-1 text-xs text-muted-foreground">Labels</div>
-            {me.data!.labels.map((l) => (
-              <button
-                key={l.id}
-                className={cn("flex w-full items-center gap-2.5 h-7 px-2 rounded-md text-[13px] hover:bg-sidebar-accent", filters.label === l.id && "bg-sidebar-accent font-medium")}
-                onClick={() => {
-                  filters.patch({ label: filters.label === l.id ? undefined : l.id });
-                  onNavigate?.();
-                }}
-              >
-                <Tag className="size-3.5 text-muted-foreground" />
-                <span className="flex-1 text-left truncate">{l.name}</span>
-              </button>
-            ))}
-          </div>
+          <Sidebar.Group>
+            <Sidebar.GroupLabel>Labels</Sidebar.GroupLabel>
+            <Sidebar.Menu>
+              {me.data!.labels.map((l) => (
+                <Sidebar.MenuButton key={l.id} icon={TagIcon} active={filters.label === l.id} onClick={() => filters.patch({ label: filters.label === l.id ? undefined : l.id })}>
+                  {l.name}
+                </Sidebar.MenuButton>
+              ))}
+            </Sidebar.Menu>
+          </Sidebar.Group>
         )}
-      </nav>
-      <div className="border-t border-sidebar-border p-2 pb-safe">
-        <NavLink to="/settings/domains" onClick={onNavigate} className={({ isActive }) => cn("flex items-center gap-2.5 h-8 px-2 rounded-md text-[13px] hover:bg-sidebar-accent", isActive && "bg-sidebar-accent font-medium")}>
-          <Settings className="size-4 text-muted-foreground" /> Settings
-        </NavLink>
-      </div>
-    </div>
+      </Sidebar.Content>
+      <Sidebar.Footer>
+        <Sidebar.Menu>
+          <Sidebar.MenuButton icon={GearSixIcon} href="/settings/domains" active={loc.pathname.startsWith("/settings")}>
+            Settings
+          </Sidebar.MenuButton>
+        </Sidebar.Menu>
+      </Sidebar.Footer>
+    </>
   );
 }
 
@@ -226,144 +213,117 @@ const SHORTCUTS: [string, string][] = [
   ["?", "This help"],
 ];
 
-function ShortcutHelp({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function Shell() {
+  const groups = useGroups();
+  const [help, setHelp] = useState(false);
+  useKeys({ "?": () => setHelp((h) => !h) });
+
+  // The app badge mirrors the inbox count while the app is open.
+  const inbox = useCounts().data?.inbox;
+  useEffect(() => void syncAppBadge(inbox ?? 0), [inbox]);
+
   return (
-    <Modal open={open} onClose={onClose} title="Keyboard shortcuts" size="sm">
-      <div className="grid gap-1.5">
-        {SHORTCUTS.map(([k, d]) => (
-          <div key={k} className="flex items-center justify-between text-[13px]">
-            <span className="text-muted-foreground">{d}</span>
-            <Kbd>{k}</Kbd>
-          </div>
-        ))}
-      </div>
-    </Modal>
+    <Sidebar.Provider defaultOpen collapsible="offcanvas" mobileBreakpoint={1024} className="flex h-dvh overflow-hidden bg-kumo-base text-kumo-default">
+      <Sidebar>
+        <SidebarNav groups={groups} />
+      </Sidebar>
+      <Main />
+      <ShortcutHelp open={help} onOpenChange={setHelp} />
+    </Sidebar.Provider>
   );
 }
 
-export function Shell() {
+function Main() {
   const loc = useLocation();
-  const groups = useGroups();
-  const [navOpen, setNavOpen] = useState(false);
-  const compose = useCompose();
   const nav = useNavigate();
+  const compose = useCompose();
   const filters = useFilters();
-
-  const threadMatch = loc.pathname.match(/^\/(inbox|sent|archive|spam|trash|search)\/t\/([^/]+)$/);
-  const bareThreadMatch = loc.pathname.match(/^\/t\/([^/]+)$/);
-  const threadId = threadMatch?.[2] ?? bareThreadMatch?.[1];
-  const threadView = threadMatch?.[1];
-  const folder = FOLDER_ROUTES[loc.pathname] ?? (threadView && threadView !== "search" ? threadView : threadId ? "inbox" : undefined);
-  const listView = loc.pathname === "/search" || threadView === "search" ? "search" : folder;
-  const isMail = !!listView;
-  const [help, setHelp] = useState(false);
-  const [isNarrow, setIsNarrow] = useState(() => window.innerWidth < 1024);
-  useEffect(() => {
-    const mql = window.matchMedia("(max-width: 1023px)");
-    const fn = () => setIsNarrow(mql.matches);
-    mql.addEventListener("change", fn);
-    return () => mql.removeEventListener("change", fn);
-  }, []);
-
-  useEffect(() => setNavOpen(false), [loc.pathname, loc.search]);
-
-  // App badge mirrors the inbox count while the app is open.
-  const counts = useCounts();
-  useEffect(() => {
-    const nav2 = navigator as Navigator & { setAppBadge?: (n?: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
-    const n = counts.data?.inbox ?? 0;
-    if (n > 0) void nav2.setAppBadge?.(n).catch(() => {});
-    else void nav2.clearAppBadge?.().catch(() => {});
-  }, [counts.data?.inbox]);
-
+  const { setOpenMobile, openMobile, isMobile } = useSidebar();
+  useEffect(() => setOpenMobile(false), [loc.pathname, loc.search, setOpenMobile]);
   useKeys({
     c: () => compose.open({ mailbox_id: filters.mailbox }),
     "/": () => nav("/search"),
-    "?": () => setHelp((h) => !h),
   });
 
-  const pageTitle = isMail
-    ? FOLDER_LINKS.find((f) => f.folder === folder)?.label ?? "Inbox"
-    : loc.pathname === "/drafts"
-      ? "Drafts"
-      : loc.pathname === "/scheduled"
-        ? "Scheduled"
-        : loc.pathname === "/search"
-          ? "Search"
-          : "Settings";
+  // Threads open next to their list: /<list>/t/<id>. Notifications link to a bare /t/<id>.
+  const [, view = "inbox", threadId] = loc.pathname.match(/^(?:\/(inbox|sent|archive|spam|trash|search))?\/t\/([^/]+)$/) ?? [];
+  const list = threadId ? view : loc.pathname === "/search" ? "search" : FOLDER_ROUTES[loc.pathname];
+  const title = list === "search" ? "Search" : (FOLDER_LINKS.find((f) => f.folder === list || f.path === loc.pathname)?.label ?? "Settings");
 
   return (
-    <div className="flex h-dvh overflow-hidden">
-      <aside className="hidden lg:block w-56 shrink-0 border-r border-sidebar-border">
-        <SidebarContent groups={groups} />
-      </aside>
-      <Sheet open={navOpen} onOpenChange={setNavOpen}>
-        <SheetContent side="left" className="w-72 p-0">
-          <SheetHeader className="sr-only">
-            <SheetTitle>Navigation</SheetTitle>
-          </SheetHeader>
-          <SidebarContent groups={groups} onNavigate={() => setNavOpen(false)} />
-        </SheetContent>
-      </Sheet>
-
-      <main className="flex-1 min-w-0 flex flex-col">
-        {/* On small screens an open conversation owns the whole viewport — no second app bar. */}
-        {!(isNarrow && threadId) && (
-          <div className="lg:hidden flex items-center gap-1 h-12 px-2 border-b border-border pt-safe shrink-0">
-            <Button variant="ghost" size="icon" aria-label="Menu" onClick={() => setNavOpen(true)}>
-              <MenuIcon className="size-5" />
-            </Button>
-            <div className="flex-1 text-[15px] font-medium truncate">{pageTitle}</div>
-            <Button variant="ghost" size="icon" aria-label="Search" onClick={() => nav("/search")}>
-              <Search className="size-5" />
-            </Button>
-          </div>
-        )}
-
-        <div className="flex-1 min-h-0 flex">
-          {isMail && (
-            <>
-              {/* The list stays mounted (hidden) while reading on mobile so its scroll position survives Back. */}
-              <section className={cn("min-w-0 flex flex-col border-border", isNarrow ? "flex-1" : "w-96 shrink-0 border-r", isNarrow && threadId && "hidden")}>
-                {listView === "search" ? (
-                  <SearchPage />
-                ) : (
-                  <FolderPage folder={folder!} activeId={threadId} keysDisabled={!!threadId} key={`${folder}/${filters.domain ?? ""}/${filters.mailbox ?? ""}`} />
-                )}
-              </section>
-              {threadId ? (
-                <section className="flex-1 min-w-0 flex flex-col">
-                  <ThreadPage key={threadId} id={threadId} />
-                </section>
-              ) : (
-                <section className="hidden lg:flex flex-1 min-w-0 items-center justify-center text-muted-foreground text-sm">Select a conversation</section>
-              )}
-            </>
-          )}
-          {!isMail && (
-            <section className="flex-1 min-w-0 flex flex-col">
-              <Routes>
-                <Route path="/drafts" element={<DraftsPage />} />
-                <Route path="/scheduled" element={<ScheduledPage />} />
-                <Route path="/settings" element={<Navigate to="/settings/domains" replace />} />
-                <Route path="/settings/:tab" element={<SettingsPage />} />
-                <Route path="*" element={<NotFound />} />
-              </Routes>
-            </section>
-          )}
+    <main className="flex min-w-0 flex-1 flex-col" inert={isMobile && openMobile}>
+      {/* On small screens an open conversation owns the whole viewport — no second app bar. */}
+      {!(isMobile && threadId) && (
+        <div className="flex h-12 shrink-0 items-center gap-1 border-b border-kumo-line px-2 pt-safe lg:hidden">
+          <Sidebar.Trigger aria-label="Menu" />
+          <div className="flex-1 truncate text-base">{title}</div>
+          <Button variant="ghost" shape="square" aria-label="Search" icon={<MagnifyingGlassIcon />} onClick={() => nav("/search")} />
         </div>
-      </main>
-
-      {isMail && !threadId && (
-        <button
-          className="lg:hidden fixed right-4 bottom-[calc(1rem+env(safe-area-inset-bottom))] size-12 rounded-full bg-primary text-primary-foreground shadow-lg flex items-center justify-center"
-          aria-label="Compose"
-          onClick={() => compose.open({ mailbox_id: filters.mailbox })}
-        >
-          <PenSquare className="size-5" />
-        </button>
       )}
-      <ShortcutHelp open={help} onClose={() => setHelp(false)} />
-    </div>
+
+      <div className="flex min-h-0 flex-1">
+        {list ? (
+          <>
+            {/* The list stays mounted (hidden) while reading on mobile so its scroll position survives Back. */}
+            <section className={cn("flex min-w-0 flex-col border-kumo-line", isMobile ? "flex-1" : "w-96 shrink-0 border-r", isMobile && threadId && "hidden")}>
+              {list === "search" ? (
+                <SearchPage />
+              ) : (
+                <FolderPage folder={list} activeId={threadId} keysDisabled={!!threadId} key={`${list}/${filters.domain ?? ""}/${filters.mailbox ?? ""}`} />
+              )}
+            </section>
+            {threadId ? (
+              <section className="flex min-w-0 flex-1 flex-col">
+                <ThreadPage key={threadId} id={threadId} />
+              </section>
+            ) : (
+              <section className="hidden min-w-0 flex-1 items-center justify-center text-sm text-kumo-subtle lg:flex">Select a conversation</section>
+            )}
+          </>
+        ) : (
+          <section className="flex min-w-0 flex-1 flex-col">
+            <Routes>
+              <Route path="/drafts" element={<DraftsPage />} />
+              <Route path="/scheduled" element={<ScheduledPage />} />
+              <Route path="/settings" element={<Navigate to="/settings/domains" replace />} />
+              <Route path="/settings/:tab" element={<SettingsPage />} />
+              <Route path="*" element={<NotFound />} />
+            </Routes>
+          </section>
+        )}
+      </div>
+
+      {list && !threadId && (
+        <Button
+          variant="primary"
+          shape="circle"
+          size="lg"
+          icon={<PencilSimpleIcon size={20} />}
+          aria-label="Compose"
+          className="fixed right-4 bottom-[calc(1rem+env(safe-area-inset-bottom))] lg:hidden"
+          onClick={() => compose.open({ mailbox_id: filters.mailbox })}
+        />
+      )}
+    </main>
+  );
+}
+
+function ShortcutHelp({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
+  return (
+    <LayerDialog.Root open={open} onOpenChange={onOpenChange}>
+      <LayerDialog.Content size="sm">
+        <LayerDialog.Title>Keyboard shortcuts</LayerDialog.Title>
+        <LayerDialog.Body>
+          <div className="grid gap-1.5">
+            {SHORTCUTS.map(([k, d]) => (
+              <div key={k} className="flex items-center justify-between text-sm">
+                <span className="text-kumo-subtle">{d}</span>
+                <kbd className="rounded border border-kumo-line bg-kumo-recessed px-1.5 py-0.5 font-mono text-xs text-kumo-subtle">{k}</kbd>
+              </div>
+            ))}
+          </div>
+        </LayerDialog.Body>
+      </LayerDialog.Content>
+    </LayerDialog.Root>
   );
 }

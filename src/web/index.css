@@ -1,201 +1,91 @@
+@source "../../node_modules/@cloudflare/kumo/dist/**/*.{js,jsx,ts,tsx}";
+@import "@cloudflare/kumo/styles/tailwind";
 @import "tailwindcss";
-@import "tw-animate-css";
-@import "shadcn/tailwind.css";
-@import "@fontsource-variable/geist";
-@import "@fontsource-variable/geist-mono";
-
-@custom-variant dark (&:is(.dark *));
-
-/* ---------- shadcn neutral theme — strictly grayscale ---------- */
-:root {
-  /* Neutral light palette; the domain hue is the only colour. */
-  --background: #ffffff;
-  --foreground: #16181d;
-  --card: #ffffff;
-  --card-foreground: #16181d;
-  --popover: #ffffff;
-  --popover-foreground: #16181d;
-  --primary: #16181d;
-  --primary-foreground: #ffffff;
-  --secondary: #f6f7f9;
-  --secondary-foreground: #16181d;
-  --muted: #f6f7f9;
-  --muted-foreground: #636a76;
-  --tertiary: #a6adb9;
-  --accent: #eceef2;
-  --accent-foreground: #16181d;
-  --destructive: #b91c1c;
-  --border: #e4e7ec;
-  --input: #e4e7ec;
-  --ring: #9aa3b0;
-  --selected: #eceef2;
-  --chart-1: #d4d4d4;
-  --chart-2: #a3a3a3;
-  --chart-3: #737373;
-  --chart-4: #525252;
-  --chart-5: #262626;
-  --radius: 6px;
-  --sidebar: #f6f7f9;
-  --sidebar-foreground: #16181d;
-  --sidebar-primary: #16181d;
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #eceef2;
-  --sidebar-accent-foreground: #16181d;
-  --sidebar-border: #e4e7ec;
-  --sidebar-ring: #9aa3b0;
-  color-scheme: light;
-}
-
-.dark {
-  --background: #121417;
-  --foreground: #e7e9ed;
-  --card: #1a1d21;
-  --card-foreground: #e7e9ed;
-  --popover: #1a1d21;
-  --popover-foreground: #e7e9ed;
-  --primary: #e7e9ed;
-  --primary-foreground: #121417;
-  --secondary: #1a1d21;
-  --secondary-foreground: #e7e9ed;
-  --muted: #1a1d21;
-  --muted-foreground: #9299a5;
-  --tertiary: #5c636f;
-  --accent: #23272d;
-  --accent-foreground: #e7e9ed;
-  --destructive: #f87171;
-  --border: #2a2e35;
-  --input: #2a2e35;
-  --ring: #6b7280;
-  --selected: #23272d;
-  --chart-1: #404040;
-  --chart-2: #525252;
-  --chart-3: #737373;
-  --chart-4: #a3a3a3;
-  --chart-5: #d4d4d4;
-  --sidebar: #1a1d21;
-  --sidebar-foreground: #e7e9ed;
-  --sidebar-primary: #e7e9ed;
-  --sidebar-primary-foreground: #121417;
-  --sidebar-accent: #23272d;
-  --sidebar-accent-foreground: #e7e9ed;
-  --sidebar-border: #2a2e35;
-  --sidebar-ring: #6b7280;
-  color-scheme: dark;
-}
-
-@theme inline {
-  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --color-card: var(--card);
-  --color-card-foreground: var(--card-foreground);
-  --color-popover: var(--popover);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-primary: var(--primary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-muted: var(--muted);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-destructive: var(--destructive);
-  --color-border: var(--border);
-  --color-input: var(--input);
-  --color-ring: var(--ring);
-  --color-chart-1: var(--chart-1);
-  --color-chart-2: var(--chart-2);
-  --color-chart-3: var(--chart-3);
-  --color-chart-4: var(--chart-4);
-  --color-chart-5: var(--chart-5);
-  --color-sidebar: var(--sidebar);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-ring: var(--sidebar-ring);
-  --color-tertiary: var(--tertiary);
-  --color-selected: var(--selected);
-
-}
 
 @layer base {
-  * {
-    @apply border-border outline-ring/50;
-  }
-  html {
-    @apply font-sans antialiased;
-  }
   body {
-    @apply bg-background text-foreground text-sm leading-normal;
-  }
-  button:not(:disabled),
-  [role="button"]:not(:disabled) {
-    cursor: pointer;
+    @apply bg-kumo-canvas text-kumo-default antialiased;
   }
   ::selection {
-    background: var(--foreground);
-    color: var(--background);
+    background: var(--color-kumo-contrast);
+    color: var(--color-kumo-base);
   }
 }
 
-@utility tnum {
-  font-variant-numeric: tabular-nums;
-}
-@utility caps {
-  font-size: 12px;
-  line-height: 16px;
-  font-weight: 500;
-  color: var(--muted-foreground);
+#root {
+  isolation: isolate;
 }
 
-@utility pb-safe { padding-bottom: env(safe-area-inset-bottom); }
-@utility pt-safe { padding-top: env(safe-area-inset-top); }
+@utility pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+@utility pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
 
 /* Mobile: no browser pull-to-refresh / rubber-banding fighting our gestures. */
 @media (max-width: 767px) {
-  html, body {
+  html,
+  body {
     overscroll-behavior-y: none;
     overflow-x: hidden;
     max-width: 100%;
   }
-  html { -webkit-text-size-adjust: 100%; }
-  #root { min-width: 0; max-width: 100%; }
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  #root {
+    min-width: 0;
+    max-width: 100%;
+  }
 }
 
 /* Installed PWA: fill the display without browser chrome quirks. */
 @media (display-mode: standalone) {
-  html, body { min-height: 100dvh; }
+  html,
+  body {
+    min-height: 100dvh;
+  }
 }
-
-@utility row-out { animation: row-out 0.12s ease-in forwards; overflow: hidden; pointer-events: none; }
-
-@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
-@keyframes scale-in { from { opacity: 0; transform: scale(0.97); } to { opacity: 1; transform: none; } }
-@keyframes slide-up { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-@keyframes pop { 0% { transform: scale(0.85); } 60% { transform: scale(1.06); } 100% { transform: scale(1); } }
-@keyframes row-out { to { opacity: 0; transform: translateX(12px); max-height: 0; padding-top: 0; padding-bottom: 0; margin: 0; } }
 
 /* Email body iframes are transparent; the document inside sets its own colors. */
-iframe.email-body { display: block; width: 100%; border: 0; background: transparent; color-scheme: normal; }
-
-/* Scrollbars */
-* { scrollbar-width: thin; scrollbar-color: color-mix(in oklch, var(--foreground) 20%, transparent) transparent; }
-
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+iframe.email-body {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color-scheme: normal;
 }
 
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-kumo-line) transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
 
 /* Touch: real hit areas, and no iOS focus zoom (needs >=16px). */
 @media (pointer: coarse) {
-  input, textarea, [contenteditable="true"] { font-size: 16px; }
-  .hit { min-width: 44px; min-height: 44px; align-items: center; justify-content: center; display: inline-flex; }
+  input,
+  textarea,
+  [contenteditable="true"] {
+    font-size: 16px;
+  }
+  [role="toolbar"] button {
+    min-width: 40px;
+    min-height: 40px;
+  }
+}
+
+/* The recipient suggestions come from a <datalist>; its arrow looks like a select. */
+input[list]::-webkit-calendar-picker-indicator {
+  display: none !important;
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams, useLocation } from "react-router-dom";
-import { Search } from "lucide-react";
+import { MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { useMe, useSearch } from "../api";
 import { useGroups, useFilters } from "../components/Shell";
 import { ListSkeleton, ThreadListBody } from "../components/ThreadList";
@@ -23,25 +23,25 @@ export default function SearchPage() {
       if (text !== q) setSp((p) => { const n = new URLSearchParams(p); text ? n.set("q", text) : n.delete("q"); return n; }, { replace: true });
     }, 300);
     return () => clearTimeout(t);
-  }, [text]);
+  }, [text]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => input.current?.focus(), []);
 
   const threads = (results.data?.pages ?? []).flatMap((p) => p.threads);
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      <div className="flex items-center gap-2 h-12 px-4 border-b border-border shrink-0">
-        <Search className="size-4 text-muted-foreground" />
+      <div className="flex items-center gap-2 h-12 px-4 border-b border-kumo-line shrink-0">
+        <MagnifyingGlassIcon className="size-4 text-kumo-subtle" />
         <input
           ref={input}
-          className="flex-1 min-w-0 bg-transparent outline-none text-[15px] placeholder:text-tertiary"
+          className="flex-1 min-w-0 bg-transparent outline-none text-base placeholder:text-kumo-subtle"
           placeholder="Search mail"
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
       </div>
       {!q.trim() ? (
-        <div className="flex-1 flex items-center justify-center text-sm text-muted-foreground p-8">Type to search subjects, senders, and bodies.</div>
+        <div className="flex-1 flex items-center justify-center text-sm text-kumo-subtle p-8">Type to search subjects, senders, and bodies.</div>
       ) : results.isLoading ? (
         <ListSkeleton />
       ) : (

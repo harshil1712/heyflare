@@ -1,744 +1,447 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
+import { CalendarDotsIcon, LinkIcon, ListBulletsIcon, ListNumbersIcon, PaperclipIcon, PaperPlaneTiltIcon, QuotesIcon, TextBolderIcon, TextItalicIcon, TextUnderlineIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
+import { Button, Input, LayerDialog, Loader, Popover, Select, TagInput, Tooltip, cn } from "@cloudflare/kumo";
 import type { Address, Draft } from "@shared/types";
-import { Bold, CalendarClock, ChevronDown, Check, Italic, Link2, List, ListOrdered, Paperclip, Quote, RemoveFormatting, Send, Trash2, Underline, X } from "lucide-react";
-import { api, ApiError, keys, useMe } from "../api";
+import { api, useMe, useSuggest } from "../api";
 import { useCompose } from "../App";
-import { cn } from "@/lib/utils";
-import { fmtSize, textToHtml } from "../lib/format";
-import { mailboxById, mailboxDomain } from "../lib/domains";
-import { useGroups, useFilters } from "./Shell";
-import { DomainTile } from "./DomainTile";
-import { AddressInput } from "./AddressInput";
+import { formatAddress, parseAddress } from "../lib/address";
+import { fmtFull, fmtSize, textToHtml } from "../lib/format";
+import { sendDraft } from "../lib/send";
+import { toast } from "../lib/toast";
+import { Confirm } from "./Confirm";
 import { sanitizeEmailHtml } from "./HtmlBody";
-import { Popover, Menu, MenuItem, MenuLabel } from "./Menu";
-import { DateTimePicker } from "./DatePicker";
-import { Sheet, Confirm } from "./Modal";
-import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
-import { Input } from "@/components/ui/input";
-import { useToast } from "./Toast";
+import { useFilters } from "./Shell";
 
 export interface ComposeSeed {
   draft?: Draft;
   mailbox_id?: string;
-  /** Replies: From is locked to the mailbox that owns the thread. */
-  lockMailbox?: boolean;
   kind?: "reply" | "forward";
   thread_id?: string;
   reply_to_message_id?: string;
   to?: Address[];
   cc?: Address[];
-  bcc?: Address[];
   subject?: string;
-  /** Sanitized HTML of the message being replied to / forwarded — shown behind a toggle and appended on save/send. */
+  /** HTML of the message being answered or forwarded, added below the text on save. */
   quote?: string;
   copy_attachments_from?: string;
 }
 
-interface AttState {
-  id?: string;
+interface FileChip {
+  /** Attachment id once stored; a temporary one while uploading. */
+  id: string;
   filename: string;
-  mime_type?: string;
   size: number;
-  progress?: number; // 0-100 while uploading
+  uploading?: boolean;
   error?: string;
 }
 
-type SaveState = { kind: "idle" } | { kind: "saving" } | { kind: "saved"; at: number } | { kind: "error"; message: string };
+const FORMATS: { label: string; icon: ReactNode; command: string; value?: string }[] = [
+  { label: "Bold", icon: <TextBolderIcon />, command: "bold" },
+  { label: "Italic", icon: <TextItalicIcon />, command: "italic" },
+  { label: "Underline", icon: <TextUnderlineIcon />, command: "underline" },
+  { label: "Bulleted list", icon: <ListBulletsIcon />, command: "insertUnorderedList" },
+  { label: "Numbered list", icon: <ListNumbersIcon />, command: "insertOrderedList" },
+  { label: "Quote", icon: <QuotesIcon />, command: "formatBlock", value: "blockquote" },
+];
 
-function savedLabel(s: SaveState, now: number): string {
-  if (s.kind === "saving") return "Saving…";
-  if (s.kind === "error") return "Couldn't save draft";
-  if (s.kind === "saved") {
-    const secs = Math.round((now - s.at) / 1000);
-    if (secs < 8) return "Saved";
-    if (secs < 60) return `Saved ${secs}s ago`;
-    return `Saved ${Math.round(secs / 60)}m ago`;
-  }
-  return "";
+const LAST_FROM = "heyflare.lastFrom";
+
+function sendLaterOptions(): { label: string; at: number }[] {
+  const on = (days: number, hour: number) => {
+    const d = new Date();
+    d.setDate(d.getDate() + days);
+    return d.setHours(hour, 0, 0, 0);
+  };
+  const now = new Date();
+  const tonight = on(0, Math.min(now.getHours() + 3, 21));
+  const toMonday = (8 - now.getDay()) % 7 || 7;
+  return [
+    ...(tonight > Date.now() + 15 * 60_000 ? [{ label: "Later today", at: tonight }] : []),
+    { label: "Tomorrow", at: on(1, 9) },
+    ...(toMonday > 1 ? [{ label: "Monday", at: on(toMonday, 9) }] : []),
+  ];
 }
 
-function ToolButton({ label, onClick, children, active }: { label: string; onClick: () => void; children: ReactNode; active?: boolean }) {
+const signatureHtml = (signature: string) => (signature ? `<div data-signature>${textToHtml(signature)}</div>` : "");
+
+function Recipients({ label, value, onChange, inputRef }: { label: string; value: Address[]; onChange: (v: Address[]) => void; inputRef?: RefObject<HTMLInputElement | null> }) {
+  const [query, setQuery] = useState("");
+  const suggestions = useSuggest(query, !!query);
   return (
-    <Button variant="ghost" size="icon-sm" aria-label={label} title={label} onMouseDown={(e) => e.preventDefault()} onClick={onClick} className={cn("text-muted-foreground hover:text-foreground", active && "bg-accent text-foreground")}>
-      {children}
-    </Button>
+    <>
+      <TagInput
+        ref={inputRef}
+        label={label}
+        list={`suggest-${label}`}
+        value={value.map(formatAddress)}
+        onValueChange={(tags) => onChange(tags.flatMap((t) => parseAddress(t) ?? []))}
+        validateValue={(t) => !!parseAddress(t)}
+        labels={{ invalidValue: (t) => `“${t}” isn't an email address.` }}
+        onChange={(e) => setQuery(e.target.value)}
+      />
+      <datalist id={`suggest-${label}`}>
+        {suggestions.data?.map((c) => <option key={c.email} value={formatAddress({ email: c.email, name: c.name.replaceAll(",", "") })} />)}
+      </datalist>
+    </>
   );
 }
 
-const PALETTE = ["#2F6FDE", "#0F8A6D", "#B4540A", "#8B45C9", "#C0315E", "#0B7C93", "#6B6F1A", "#7A5230"];
-
 export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => void }) {
-  const groups = useGroups();
   const me = useMe();
-  const filters = useFilters();
   const qc = useQueryClient();
-  const { toast, push } = useToast();
   const compose = useCompose();
+  const filters = useFilters();
+  const { draft } = seed;
+  const mailboxes = me.data?.mailboxes ?? [];
+  const isReply = seed.kind === "reply" || !!draft?.thread_id;
+  const signatureOf = (id?: string) => mailboxes.find((m) => m.id === id)?.signature ?? "";
 
-  const allMailboxes = useMemo(() => groups.flatMap((g) => g.mailboxes), [groups]);
-  const draft = seed.draft;
-  // A reopened draft that belongs to a thread is a reply — From stays locked.
-  const isReply = seed.kind === "reply" || !!seed.reply_to_message_id || !!draft?.thread_id;
-  const title = draft ? "Edit draft" : seed.kind === "reply" ? "Reply" : seed.kind === "forward" ? "Forward" : "New message";
-
-  const defaultMailbox = useMemo(() => {
-    if (seed.mailbox_id) return seed.mailbox_id;
-    if (filters.mailbox) return filters.mailbox;
-    if (filters.domain) return groups.find((g) => g.id === filters.domain)?.mailboxes[0]?.id;
-    try {
-      const last = localStorage.getItem("heyflare.lastFrom");
-      if (last && allMailboxes.some((m) => m.id === last)) return last;
-    } catch { /* ignore */ }
-    return allMailboxes[0]?.id;
-  }, [seed.mailbox_id, filters.mailbox, filters.domain, groups, allMailboxes]);
-
-  const [mailboxId, setMailboxId] = useState<string | undefined>(draft?.mailbox_id ?? defaultMailbox);
-  const [to, setTo] = useState<Address[]>(draft?.to ?? seed.to ?? []);
-  const [cc, setCc] = useState<Address[]>(draft?.cc ?? seed.cc ?? []);
-  const [bcc, setBcc] = useState<Address[]>(draft?.bcc ?? seed.bcc ?? []);
-  const [showCcBcc, setShowCcBcc] = useState(!!(draft?.cc.length || draft?.bcc.length || seed.cc?.length || seed.bcc?.length));
-  const [subject, setSubject] = useState(draft?.subject ?? seed.subject ?? "");
-  const [atts, setAtts] = useState<AttState[]>(draft?.attachments ?? []);
-  const [draftId, setDraftId] = useState<string | null>(draft?.id ?? null);
-  const [includeQuote, setIncludeQuote] = useState(true);
+  const [fields, setFields] = useState(() => ({
+    mailboxId:
+      draft?.mailbox_id ??
+      seed.mailbox_id ??
+      filters.mailbox ??
+      mailboxes.find((m) => (filters.domain ? m.domain_id === filters.domain : m.id === localStorage.getItem(LAST_FROM)))?.id ??
+      mailboxes[0]?.id,
+    to: draft?.to ?? seed.to ?? [],
+    cc: draft?.cc ?? seed.cc ?? [],
+    bcc: draft?.bcc ?? [],
+    subject: draft?.subject ?? seed.subject ?? "",
+    includeQuote: !!seed.quote,
+  }));
+  const [files, setFiles] = useState<FileChip[]>(draft?.attachments ?? []);
+  const [showCc, setShowCc] = useState(fields.cc.length + fields.bcc.length > 0);
   const [showQuote, setShowQuote] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [schedOpen, setSchedOpen] = useState(false);
-  const [linkOpen, setLinkOpen] = useState(false);
-  const [linkUrl, setLinkUrl] = useState("");
-  const [ask, setAsk] = useState<null | "discard" | "subject">(null);
+  const [status, setStatus] = useState("");
+  const [open, setOpen] = useState(true);
+  const [sending, setSending] = useState(false);
+  const [ask, setAsk] = useState<"discard" | "subject" | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [save, setSave] = useState<SaveState>({ kind: "idle" });
-  const [nowTick, setNowTick] = useState(Date.now());
-  const [bodyVersion, setBodyVersion] = useState(0);
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [customTime, setCustomTime] = useState("");
+  // One object for the composer's lifetime: React would write a new one over what has been typed.
+  const [initialBody] = useState(() => ({ __html: draft ? sanitizeEmailHtml(draft.body_html) : `<div><br></div>${signatureHtml(signatureOf(fields.mailboxId))}` }));
+  const quote = useMemo(() => (seed.quote ? sanitizeEmailHtml(seed.quote) : ""), [seed.quote]);
 
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const savedRange = useRef<Range | null>(null);
-  const dirty = useRef(false);
-  const touched = useRef(false);
-  const draftIdRef = useRef<string | null>(draft?.id ?? null);
-  const chain = useRef<Promise<unknown>>(Promise.resolve());
+  // Saves run outside the render that started them, sometimes after unmount, so they read these.
+  const latest = useRef({ fields, files });
+  latest.current.files = files;
+  const body = useRef<HTMLDivElement>(null!);
+  const draftId = useRef(draft?.id);
+  const unsaved = useRef(false);
+  const touched = useRef(!!draft);
+  const autosave = useRef(0);
+  const saves = useRef<Promise<unknown>>(Promise.resolve());
+  const uploads = useRef(new Map<string, Promise<boolean>>());
+  const root = useRef<HTMLDivElement>(null);
+  const toInput = useRef<HTMLInputElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const selection = useRef<Range | null>(null);
 
-  const sigFor = useCallback((id?: string) => (id ? (mailboxById(groups, id)?.signature ?? "") : ""), [groups]);
+  const isEmpty = () => {
+    const text = body.current.cloneNode(true) as HTMLElement;
+    text.querySelector("[data-signature]")?.remove();
+    const f = latest.current.fields;
+    return !text.textContent?.trim() && !f.subject.trim() && !f.to.length && !f.cc.length && !f.bcc.length && !latest.current.files.length;
+  };
 
-  const domainIdx = useMemo(() => {
-    const g = groups.find((x) => x.mailboxes.some((m) => m.id === mailboxId));
-    return g ? groups.indexOf(g) : 0;
-  }, [groups, mailboxId]);
-  const edgeColor = groups.length ? PALETTE[domainIdx % PALETTE.length] : "transparent";
-
-  // Latest field values — serialized saves read these, not a stale closure.
-  const fields = useRef({ mailboxId, to, cc, bcc, subject });
-  fields.current = { mailboxId, to, cc, bcc, subject };
-  const attsRef = useRef(atts);
-  attsRef.current = atts;
-
-  const quoteHtml = useMemo(() => (seed.quote ? sanitizeEmailHtml(seed.quote) : ""), [seed.quote]);
-
-  const applySignature = useCallback((el: HTMLElement, sig: string) => {
-    let sigEl = el.querySelector<HTMLElement>("[data-signature]");
-    if (sig) {
-      const inner = textToHtml(sig);
-      if (sigEl) sigEl.innerHTML = inner;
-      else {
-        sigEl = document.createElement("div");
-        sigEl.setAttribute("data-signature", "");
-        sigEl.innerHTML = inner;
-        el.appendChild(sigEl);
-      }
-    } else if (sigEl) sigEl.remove();
-  }, []);
-
-  // Initial body: stored draft HTML (sanitized) or a fresh empty body + signature block.
-  useEffect(() => {
-    const el = bodyRef.current;
-    if (!el) return;
-    el.innerHTML = draft ? sanitizeEmailHtml(draft.body_html) : "";
-    if (!draft) applySignature(el, sigFor(mailboxId));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // A forward of a message with attachments saves right away so the copied
-  // originals show up in the composer immediately.
-  useEffect(() => {
-    if (seed.copy_attachments_from && !draftIdRef.current) void saveDraft().catch((e) => toast((e as Error).message, { kind: "error" }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    if (isReply) {
-      const t = setTimeout(() => {
-        const el = bodyRef.current;
-        if (!el) return;
-        el.focus();
-        const r = document.createRange();
-        r.setStart(el, 0);
-        r.collapse(true);
-        const s = window.getSelection();
-        s?.removeAllRanges();
-        s?.addRange(r);
-      }, 60);
-      return () => clearTimeout(t);
-    }
-  }, [isReply]);
-
-  useEffect(() => {
-    if (save.kind !== "saved") return;
-    const i = window.setInterval(() => setNowTick(Date.now()), 5000);
-    return () => window.clearInterval(i);
-  }, [save.kind]);
-
-  const bodyHtml = useCallback(() => {
-    let html = bodyRef.current?.innerHTML ?? "";
-    if (includeQuote && quoteHtml) {
-      // Forwards append the original as-is (.hey-forward is never auto-collapsed when read).
-      html += seed.kind === "forward"
-        ? `<div class="hey-forward">${quoteHtml}</div>`
-        : `<div class="hey-quote"><blockquote style="border-left:2px solid #e4e7ec;margin:1em 0;padding-left:1em;color:#636a76">${quoteHtml}</blockquote></div>`;
-    }
-    return html;
-  }, [includeQuote, quoteHtml]);
-
-  const isEmpty = useCallback(() => {
-    const el = bodyRef.current;
-    const txt = ((el?.innerText ?? "") || "").trim();
-    const sigTxt = sigFor(fields.current.mailboxId).replace(/<[^>]+>/g, "").trim();
-    const bodyEmpty = !txt || txt === sigTxt;
-    const f = fields.current;
-    return bodyEmpty && !f.subject.trim() && !f.to.length && !f.cc.length && !f.bcc.length && !attsRef.current.length;
-  }, [sigFor]);
-
-  /** One save at a time; each pass writes the *current* fields, so nothing goes stale. */
-  const saveDraft = useCallback((force = false): Promise<string | null> => {
-    const job = chain.current.then(async (): Promise<string | null> => {
-      const f = fields.current;
-      if (!f.mailboxId) return null;
-      if (!force && isEmpty()) return draftIdRef.current;
-      setSave({ kind: "saving" });
+  /** Write the current state to the draft. One save at a time, so an older one can't land last. */
+  const save = (): Promise<string> => {
+    const job = saves.current.then(async () => {
+      const f = latest.current.fields;
+      const quoted = !f.includeQuote ? "" : seed.kind === "forward" ? `<div class="hey-forward">${quote}</div>` : `<div class="hey-quote"><blockquote>${quote}</blockquote></div>`;
+      const content = { mailbox_id: f.mailboxId, to: f.to, cc: f.cc, bcc: f.bcc, subject: f.subject, body_html: body.current.innerHTML + quoted };
+      unsaved.current = false;
+      setStatus("Saving…");
       try {
-        const payload = {
-          mailbox_id: f.mailboxId,
-          to: f.to,
-          cc: f.cc,
-          bcc: f.bcc,
-          subject: f.subject,
-          body_html: bodyHtml(),
-          thread_id: seed.thread_id,
-          reply_to_message_id: seed.reply_to_message_id,
-        };
-        let id = draftIdRef.current;
-        if (!id) {
-          const d = await api.post<Draft>("/api/drafts", { ...payload, copy_attachments_from: seed.copy_attachments_from });
-          id = d.id;
-          draftIdRef.current = id;
-          setDraftId(id);
-          if (d.attachments.length) setAtts((a) => [...a, ...d.attachments.filter((x) => !a.some((y) => y.id === x.id))]);
-        } else {
-          await api.patch(`/api/drafts/${id}`, payload);
+        if (draftId.current) await api.patch(`/api/drafts/${draftId.current}`, content);
+        else {
+          const created = await api.post<Draft>("/api/drafts", { ...content, thread_id: seed.thread_id, reply_to_message_id: seed.reply_to_message_id, copy_attachments_from: seed.copy_attachments_from });
+          draftId.current = created.id;
+          setFiles((all) => [...created.attachments, ...all]);
         }
-        dirty.current = false;
-        setSave({ kind: "saved", at: Date.now() });
-        setNowTick(Date.now());
-        return id;
+        setStatus("Saved");
+        return draftId.current!;
       } catch (e) {
-        setSave({ kind: "error", message: (e as Error).message });
+        unsaved.current = true;
+        setStatus("Couldn't save");
         throw e;
       }
     });
-    chain.current = job.catch(() => undefined);
+    saves.current = job.catch(() => {});
     return job;
-  }, [bodyHtml, isEmpty, seed]);
-
-  const markDirty = () => {
-    dirty.current = true;
-    touched.current = true;
-    setBodyVersion((v) => v + 1);
   };
 
-  // Autosave — debounce after edits once there's something worth saving.
+  const edited = () => {
+    unsaved.current = touched.current = true;
+    clearTimeout(autosave.current);
+    autosave.current = window.setTimeout(() => !isEmpty() && save().catch(toast.error), 1500);
+  };
+  const edit = (patch: Partial<typeof fields>) => {
+    latest.current.fields = { ...latest.current.fields, ...patch };
+    setFields(latest.current.fields);
+    edited();
+  };
+
   useEffect(() => {
-    if (!dirty.current) return;
-    const t = window.setTimeout(() => {
-      if (dirty.current && !busy) void saveDraft().catch((e) => toast((e as Error).message, { kind: "error" }));
-    }, 1500);
-    return () => window.clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mailboxId, to, cc, bcc, subject, bodyVersion, saveDraft, busy]);
-
-  const exec = (cmd: string, val?: string) => {
-    bodyRef.current?.focus();
-    document.execCommand(cmd, false, val);
-    markDirty();
-  };
-
-  /** From change swaps the signature block only; the body itself is untouched. */
-  const pickMailbox = (id: string) => {
-    setMailboxId(id);
-    try { localStorage.setItem("heyflare.lastFrom", id); } catch { /* ignore */ }
-    if (bodyRef.current) applySignature(bodyRef.current, sigFor(id));
-    markDirty();
-  };
-
-  const upload = async (file: File) => {
-    let id: string | null = null;
-    touched.current = true;
-    try {
-      id = await saveDraft(true);
-    } catch (e) {
-      toast((e as Error).message, { kind: "error" });
-      return;
-    }
-    if (!id) return;
-    const tmp = crypto.randomUUID();
-    setAtts((a) => [...a, { id: tmp, filename: file.name, size: file.size, progress: 0 }]);
-    const fd = new FormData();
-    fd.append("file", file);
-    await new Promise<void>((resolve) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open("POST", `/api/drafts/${id}/attachments`);
-      xhr.upload.onprogress = (e) => e.lengthComputable && setAtts((a) => a.map((x) => (x.id === tmp ? { ...x, progress: Math.round((e.loaded / e.total) * 100) } : x)));
-      xhr.onload = () => {
-        try {
-          const j = JSON.parse(xhr.responseText || "{}");
-          if (xhr.status < 300 && (j.attachment ?? j).id) {
-            const att = j.attachment ?? j;
-            setAtts((a) => a.map((x) => (x.id === tmp ? { ...x, id: att.id, filename: att.filename, mime_type: att.mime_type, size: att.size, progress: undefined } : x)));
-          } else {
-            setAtts((a) => a.map((x) => (x.id === tmp ? { ...x, progress: undefined, error: (j.error || "upload_failed").replace(/_/g, " ") } : x)));
-          }
-        } catch {
-          setAtts((a) => a.map((x) => (x.id === tmp ? { ...x, progress: undefined, error: "upload failed" } : x)));
-        }
-        resolve();
-      };
-      xhr.onerror = () => {
-        setAtts((a) => a.map((x) => (x.id === tmp ? { ...x, progress: undefined, error: "upload failed" } : x)));
-        resolve();
-      };
-      xhr.send(fd);
-    });
-  };
-
-  const addFiles = (files: FileList | File[] | null) => {
-    if (!files) return;
-    for (const f of Array.from(files)) void upload(f);
-  };
-
-  const removeAtt = async (att: AttState) => {
-    touched.current = true;
-    setAtts((a) => a.filter((x) => x.id !== att.id));
-    if (draftId && att.id && att.progress === undefined) await api.del(`/api/drafts/${draftId}/attachments/${att.id}`).catch(() => {});
-  };
-
-  const waitForUploads = async (): Promise<boolean> => {
-    for (let i = 0; i < 600; i++) {
-      const pending = attsRef.current.some((a) => a.progress !== undefined);
-      if (!pending) break;
-      await new Promise((r) => setTimeout(r, 300));
-    }
-    const failed = attsRef.current.find((a) => a.error);
-    if (failed) {
-      toast(`${failed.filename} failed to upload — remove it and try again.`, { kind: "error" });
-      return false;
-    }
-    return true;
-  };
-
-  /** Watch a just-queued draft from its send_at: gone = sent, failed = tell the user. */
-  const watchSent = useCallback((id: string, sendAt: number) => {
-    const start = () => {
-      const poll = async (n: number) => {
-        try {
-          const d = await api.get<Draft>(`/api/drafts/${id}`);
-          if (d.status === "failed") {
-            push({
-              title: "Couldn't send.",
-              body: d.error ?? "Unknown error",
-              kind: "error",
-              duration: 9000,
-              action: { label: "Open draft", onClick: () => compose.open({ draft: d }) },
-            });
-            return;
-          }
-          if (n > 0) setTimeout(() => void poll(n - 1), 2000);
-        } catch (e) {
-          if (e instanceof ApiError && e.status === 404) {
-            toast("Sent", { kind: "success" });
-            qc.invalidateQueries({ queryKey: ["threads"] });
-            return;
-          }
-          if (n > 0) setTimeout(() => void poll(n - 1), 2000);
-        }
-      };
-      void poll(30);
+    // Saving a forward right away copies the original's files, so they show up here.
+    if (seed.copy_attachments_from) save().catch(toast.error);
+    return () => {
+      clearTimeout(autosave.current);
+      if (unsaved.current && !isEmpty()) save().catch(toast.error);
     };
-    const wait = Math.max(0, sendAt - Date.now()) + 500;
-    setTimeout(start, Math.min(wait, 70_000));
-  }, [compose, push, qc, toast]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const doSend = async (sendAt?: number, skipSubjectCheck = false) => {
-    if (!to.length && !cc.length && !bcc.length) return;
-    if (!sendAt && !skipSubjectCheck && !subject.trim() && !isReply) {
-      setAsk("subject");
-      return;
-    }
-    setBusy(true);
+  /** Nothing left to save: close, and let the lists catch up. */
+  const finish = () => {
+    unsaved.current = false;
+    setOpen(false);
+    qc.invalidateQueries({ queryKey: ["drafts"] });
+    qc.invalidateQueries({ queryKey: ["counts"] });
+  };
+  const discard = async () => {
+    clearTimeout(autosave.current);
+    await saves.current;
+    if (draftId.current) await api.del(`/api/drafts/${draftId.current}`).catch(toast.error);
+    finish();
+  };
+  /** Closing keeps the draft, unless there is nothing in it worth keeping. */
+  const close = async () => {
+    if (!touched.current || isEmpty()) return discard();
     try {
-      if (!(await waitForUploads())) return;
-      let id: string | null = null;
-      try {
-        id = await saveDraft();
-      } catch (e) {
-        toast(`Couldn't save the draft: ${(e as Error).message}`, { kind: "error" });
-        return;
+      await Promise.all(uploads.current.values());
+      if (unsaved.current) {
+        await save();
+        toast.success("Saved to drafts");
       }
-      if (!id) { toast("Couldn't save the draft.", { kind: "error" }); return; }
-      const undo = me.data?.user?.settings.undoSendSeconds ?? 10;
-      const r = await api.post<{ ok: boolean; scheduled?: boolean; undoable?: boolean; send_at?: number }>("/api/send", {
-        draft_id: id,
-        send_at: sendAt ?? undefined,
-        undo_seconds: sendAt ? undefined : undo || undefined,
-      });
-      qc.invalidateQueries({ queryKey: keys.drafts });
-      qc.invalidateQueries({ queryKey: keys.counts });
-      dirty.current = false;
-      if (r.scheduled && r.undoable && r.send_at) {
-        const sendAtMs = r.send_at;
-        toast("Sending…", {
-          duration: undo * 1000,
-          action: {
-            label: "Undo",
-            onClick: async () => {
-              try {
-                await api.post("/api/send/cancel", { draft_id: id });
-                qc.invalidateQueries({ queryKey: keys.drafts });
-                const d = await api.get<Draft>(`/api/drafts/${id}`);
-                compose.open({ draft: d });
-              } catch (e) {
-                if (e instanceof ApiError && e.status === 404) toast("Too late, it's already sent", { kind: "error" });
-                else toast((e as Error).message, { kind: "error" });
-              }
-            },
-          },
-        });
-        onClose();
-        watchSent(id, sendAtMs);
-      } else if (r.scheduled) {
-        toast(`Scheduled for ${new Date(sendAt!).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`, { kind: "success" });
-        onClose();
-      } else if (r.ok) {
-        onClose();
-        watchSent(id, Date.now());
-      }
+      finish();
     } catch (e) {
-      push({ title: "Couldn't send.", body: (e as Error).message, kind: "error" });
-    } finally {
-      setBusy(false);
-      setSchedOpen(false);
+      toast.error(e);
     }
   };
 
-  const reallyDiscard = async () => {
-    dirty.current = false;
-    if (draftIdRef.current) await api.del(`/api/drafts/${draftIdRef.current}`).catch(() => {});
-    qc.invalidateQueries({ queryKey: keys.drafts });
-    onClose();
+  const pickFrom = (id: string) => {
+    localStorage.setItem(LAST_FROM, id);
+    body.current.querySelector("[data-signature]")?.remove();
+    body.current.insertAdjacentHTML("beforeend", signatureHtml(signatureOf(id)));
+    edit({ mailboxId: id });
   };
 
-  /** Closing keeps the draft: save right away; an untouched empty draft or a
-   *  seeded reply/forward the user never edited leaves no draft behind. */
-  const closeComposer = async () => {
-    if (isEmpty() || (!touched.current && !draft)) {
-      if (draftIdRef.current) await api.del(`/api/drafts/${draftIdRef.current}`).catch(() => {});
-      qc.invalidateQueries({ queryKey: keys.drafts });
-      onClose();
-      return;
-    }
+  const upload = async (file: File, tempId: string): Promise<boolean> => {
+    let result: Partial<FileChip>;
     try {
-      const id = await saveDraft();
-      if (id) toast("Saved to drafts", { kind: "success" });
+      const form = new FormData();
+      form.append("file", file);
+      result = await api.post<FileChip>(`/api/drafts/${draftId.current ?? (await save())}/attachments`, form);
     } catch (e) {
-      toast(`Couldn't save the draft: ${(e as Error).message}`, { kind: "error" });
+      result = { error: (e as Error).message };
     }
-    qc.invalidateQueries({ queryKey: keys.drafts });
-    onClose();
+    setFiles((all) => all.map((f) => (f.id === tempId ? { ...f, ...result, uploading: false } : f)));
+    return !result.error;
+  };
+  const addFiles = (list: FileList) => {
+    touched.current = true;
+    for (const file of list) {
+      const id = crypto.randomUUID();
+      setFiles((all) => [...all, { id, filename: file.name, size: file.size, uploading: true }]);
+      uploads.current.set(id, upload(file, id));
+    }
+  };
+  const removeFile = (file: FileChip) => {
+    touched.current = true;
+    setFiles((all) => all.filter((f) => f !== file));
+    if (!file.error) api.del(`/api/drafts/${draftId.current}/attachments/${file.id}`).catch(toast.error);
   };
 
-  const discard = () => {
-    if (isEmpty() && !draftIdRef.current) { onClose(); return; }
-    setAsk("discard");
+  const format = (command: string, value?: string) => {
+    body.current.focus();
+    document.execCommand(command, false, value);
+    edited();
   };
-
-  const openLink = () => {
-    const s = window.getSelection();
-    savedRange.current = s && s.rangeCount ? s.getRangeAt(0).cloneRange() : null;
-    setLinkUrl("");
-    setLinkOpen(true);
-  };
-  const insertLink = () => {
-    let url = linkUrl.trim();
-    if (!url) return;
-    if (!/^[a-z]+:/i.test(url)) url = "https://" + url;
-    bodyRef.current?.focus();
-    const s = window.getSelection();
-    if (savedRange.current && s) {
-      s.removeAllRanges();
-      s.addRange(savedRange.current);
-    }
-    if (s && s.isCollapsed) document.execCommand("insertHTML", false, `<a href="${url.replace(/"/g, "&quot;")}">${url.replace(/</g, "&lt;")}</a>`);
-    else document.execCommand("createLink", false, url);
-    markDirty();
+  const addLink = (typed: string) => {
+    const url = /^[a-z]+:/i.test(typed) ? typed : `https://${typed}`;
     setLinkOpen(false);
+    body.current.focus();
+    const s = window.getSelection()!;
+    if (selection.current) {
+      s.removeAllRanges();
+      s.addRange(selection.current);
+    }
+    if (s.isCollapsed) format("insertHTML", `<a href="${encodeURI(url)}">${textToHtml(typed)}</a>`);
+    else format("createLink", url);
   };
 
-  const fromMb = mailboxById(groups, mailboxId);
-  const rowLabel = (t: string) => <span className="w-14 shrink-0 text-[13px] text-muted-foreground select-none">{t}</span>;
-  const status = savedLabel(save, nowTick);
-  const noRecipients = !to.length && !cc.length && !bcc.length;
+  const send = async (sendAt?: number, withoutSubject = false) => {
+    // A shortcut or menu can fire while an address is still being typed; leaving the field commits it.
+    flushSync(() => (document.activeElement as HTMLElement | null)?.blur());
+    const f = latest.current.fields;
+    if ([...root.current!.querySelectorAll<HTMLInputElement>("input[list]")].some((i) => i.value.trim())) return void toast.error("One of the addresses isn't complete.");
+    if (!f.to.length && !f.cc.length && !f.bcc.length) return void toast.error("Add at least one recipient.");
+    if (!f.subject.trim() && !isReply && !withoutSubject && !sendAt) return setAsk("subject");
+    setSending(true);
+    try {
+      await Promise.all(uploads.current.values());
+      if (latest.current.files.some((x) => x.error)) throw new Error("A file didn't upload. Remove it or add it again.");
+      const id = await save();
+      clearTimeout(autosave.current);
+      const queued = sendDraft(qc, id, { sendAt, undoSeconds: me.data?.user?.settings.undoSendSeconds ?? 10, reopen: (d) => compose.open({ draft: d }) });
+      finish();
+      await queued;
+    } catch (e) {
+      toast.error(e);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const title = draft ? "Edit draft" : seed.kind === "reply" ? "Reply" : seed.kind === "forward" ? "Forward" : "New message";
+  const later = customTime ? new Date(customTime).getTime() : 0;
 
   return (
-    <Sheet open onClose={() => void closeComposer()} width={560} title={title} bare>
-      <div
-        className="h-full flex flex-col relative"
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !busy && !noRecipients) {
-            e.preventDefault();
-            e.stopPropagation();
-            void doSend();
-          }
-        }}
-        onDragOver={(e) => {
-          if (e.dataTransfer.types.includes("Files")) {
-            e.preventDefault();
-            setDragging(true);
-          }
-        }}
-        onDragLeave={() => setDragging(false)}
-        onDrop={(e) => {
-          if (e.dataTransfer.files?.length) {
-            e.preventDefault();
-            setDragging(false);
-            addFiles(e.dataTransfer.files);
-          }
-        }}
-      >
-        {dragging && (
-          <div className="absolute inset-1 z-20 rounded-lg border border-dashed border-ring bg-background/90 flex items-center justify-center text-sm text-muted-foreground pointer-events-none">
-            <Paperclip size={14} className="mr-2" /> Drop to attach
-          </div>
-        )}
-        <div className="flex items-center gap-1 px-4 h-12 border-b border-border shrink-0">
-          <span className="text-[13px] font-medium flex-1">{title}</span>
-          <button className="p-2 rounded-md hover:bg-accent text-muted-foreground" aria-label="Close" onClick={() => void closeComposer()}>
-            <X className="size-4" />
-          </button>
-        </div>
-
-        <div className="flex-1 min-h-0 flex flex-col" style={{ borderTop: `2px solid ${edgeColor}` }}>
-          {/* From — locked on replies */}
-          {isReply || seed.lockMailbox ? (
-            <div className="flex items-center gap-3 px-4 h-10 border-b border-border">
-              {rowLabel("From")}
-              {fromMb && (
-                <span className="inline-flex items-center gap-2 min-w-0">
-                  <DomainTile name={mailboxDomain(groups, mailboxId)?.name ?? ""} index={domainIdx} size={16} />
-                  <span className="font-mono text-[13px] truncate">{fromMb.email}</span>
-                </span>
-              )}
+    <LayerDialog.Root open={open} onOpenChange={(o) => !o && void close()} onOpenChangeComplete={(o) => !o && onClose()}>
+      <LayerDialog.Content size="lg" initialFocus={() => (fields.to.length ? body.current : toInput.current)}>
+        <LayerDialog.Title>{title}</LayerDialog.Title>
+        <LayerDialog.Body>
+          <div
+            ref={root}
+            className="flex flex-col gap-3"
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || sending) return;
+              e.preventDefault();
+              void send();
+            }}
+            onDragOver={(e) => {
+              if (!e.dataTransfer.types.includes("Files")) return;
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              setDragging(false);
+              if (!e.dataTransfer.files.length) return;
+              e.preventDefault();
+              addFiles(e.dataTransfer.files);
+            }}
+          >
+            {/* A reply has to come from the address that got the message. */}
+            <Select label="From" disabled={isReply} value={fields.mailboxId} onValueChange={(id) => id && pickFrom(id)} items={Object.fromEntries(mailboxes.map((m) => [m.id, m.email]))} />
+            <div className="relative">
+              <Recipients label="To" value={fields.to} onChange={(to) => edit({ to })} inputRef={toInput} />
+              {!showCc && <Button variant="ghost" size="xs" className="absolute top-0 right-0" onClick={() => setShowCc(true)}>Cc/Bcc</Button>}
             </div>
-          ) : (
-            <Popover
-              trigger={({ open }) => (
-                <button className={cn("flex items-center gap-2 px-4 h-10 w-full border-b border-border text-left", open && "bg-accent")}>
-                  {rowLabel("From")}
-                  {fromMb ? (
-                    <>
-                      <DomainTile name={mailboxDomain(groups, mailboxId)?.name ?? ""} index={domainIdx} size={16} />
-                      <span className="font-mono text-[13px] truncate">{fromMb.display_name ? `${fromMb.display_name} ` : ""}&lt;{fromMb.email}&gt;</span>
-                    </>
-                  ) : (
-                    <span className="text-[13px] text-muted-foreground">Choose an address</span>
-                  )}
-                  <ChevronDown className="size-3.5 text-muted-foreground ml-auto" />
-                </button>
-              )}
-            >
-              {(close) => (
-                <Menu width={300}>
-                  {groups.map((g, gi) => (
-                    <div key={g.id || "other"}>
-                      <MenuLabel>
-                        <span className="inline-flex items-center gap-1.5">
-                          <DomainTile name={g.name} index={gi} size={12} /> {g.name || "Other"}
-                        </span>
-                      </MenuLabel>
-                      {g.mailboxes.map((m) => (
-                        <MenuItem key={m.id} checked={m.id === mailboxId} onClick={() => { pickMailbox(m.id); close(); }}>
-                          <span className="font-mono text-xs">{m.email}</span>
-                        </MenuItem>
-                      ))}
-                    </div>
-                  ))}
-                </Menu>
-              )}
-            </Popover>
-          )}
-
-          <div>
-            <AddressInput
-              label="To"
-              value={to}
-              onChange={(v) => { setTo(v); markDirty(); }}
-              autoFocus={!isReply && !to.length}
-              placeholder="name@domain.com"
-              trailing={
-                !showCcBcc ? (
-                  <button className="text-xs text-muted-foreground hover:text-foreground" onClick={() => setShowCcBcc(true)}>Cc/Bcc</button>
-                ) : undefined
-              }
-            />
-            {showCcBcc && (
+            {showCc && (
               <>
-                <AddressInput label="Cc" value={cc} onChange={(v) => { setCc(v); markDirty(); }} />
-                <AddressInput label="Bcc" value={bcc} onChange={(v) => { setBcc(v); markDirty(); }} />
+                <Recipients label="Cc" value={fields.cc} onChange={(cc) => edit({ cc })} />
+                <Recipients label="Bcc" value={fields.bcc} onChange={(bcc) => edit({ bcc })} />
               </>
             )}
-            <div className="flex items-center gap-3 px-4 py-1.5 border-b border-border">
-              <span className="w-14 shrink-0 text-[13px] text-muted-foreground">Subject</span>
-              <input
-                className="flex-1 min-w-0 bg-transparent outline-none text-[14px] h-6 placeholder:text-tertiary"
-                value={subject}
-                onChange={(e) => { setSubject(e.target.value); markDirty(); }}
-                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); bodyRef.current?.focus(); } }}
-                placeholder="Subject"
-              />
-            </div>
-          </div>
+            <Input label="Subject" value={fields.subject} onChange={(e) => edit({ subject: e.target.value })} />
 
-          <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3">
-            <div
-              ref={bodyRef}
-              contentEditable
-              suppressContentEditableWarning
-              data-placeholder="Write something…"
-              className="outline-none text-[14px] leading-6 min-h-32 empty:before:content-[attr(data-placeholder)] empty:before:text-tertiary [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_blockquote]:text-muted-foreground [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5"
-              onInput={markDirty}
-              onPaste={(e) => {
-                if (e.clipboardData.files?.length) {
+            <div className={cn("rounded-lg ring ring-kumo-line focus-within:ring-kumo-focus", dragging && "ring-2 ring-kumo-brand")}>
+              <div
+                ref={(el) => { if (el) body.current = el; }}
+                contentEditable
+                suppressContentEditableWarning
+                role="textbox"
+                aria-multiline
+                aria-label="Message"
+                className="max-h-[45dvh] min-h-48 overflow-y-auto p-3 text-base outline-none [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-kumo-line [&_blockquote]:pl-3 [&_blockquote]:text-kumo-subtle [&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:pl-5"
+                dangerouslySetInnerHTML={initialBody}
+                onInput={edited}
+                onPaste={(e) => {
+                  if (!e.clipboardData.files.length) return;
                   e.preventDefault();
                   addFiles(e.clipboardData.files);
-                }
-              }}
-            />
-            {quoteHtml && (
-              <div className="mt-3">
-                <div className="flex items-center gap-3 flex-wrap">
-                  <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => setShowQuote((s) => !s)}>
-                    <ChevronDown className={cn("transition-transform", showQuote && "rotate-180")} />
-                    {showQuote ? "Hide" : "Show"} quoted text
-                  </Button>
-                  <button className="text-xs text-muted-foreground hover:text-foreground" onClick={() => { setIncludeQuote((v) => !v); markDirty(); }}>
-                    {includeQuote ? "Don't include" : "Include when sending"}
-                  </button>
+                }}
+              />
+              {quote && (
+                <div className="border-t border-kumo-hairline px-2 py-1">
+                  <div className="flex">
+                    <Button variant="ghost" size="sm" onClick={() => setShowQuote(!showQuote)}>{showQuote ? "Hide" : "Show"} original</Button>
+                    <Button variant="ghost" size="sm" onClick={() => edit({ includeQuote: !fields.includeQuote })}>{fields.includeQuote ? "Leave it out" : "Include it"}</Button>
+                  </div>
+                  {showQuote && <div className={cn("max-h-48 overflow-y-auto p-2 text-sm text-kumo-subtle [&_img]:max-w-full", !fields.includeQuote && "line-through")} dangerouslySetInnerHTML={{ __html: quote }} />}
                 </div>
-                {showQuote && <div className="mt-2 border-l-2 border-border pl-3 text-muted-foreground text-[13px] max-h-64 overflow-y-auto [&_img]:max-w-full" dangerouslySetInnerHTML={{ __html: quoteHtml }} />}
-              </div>
-            )}
-            {atts.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 mt-4">
-                {atts.map((a) => (
-                  <span key={a.id ?? a.filename} className="inline-flex items-center gap-1.5 h-7 rounded-md border border-border px-2 text-xs max-w-64">
-                    <Paperclip className="size-3 text-muted-foreground shrink-0" />
-                    <span className="truncate">{a.filename}</span>
-                    <span className="text-muted-foreground tnum shrink-0">{fmtSize(a.size)}</span>
-                    {a.progress !== undefined && <Progress value={a.progress} className="w-10 h-1" />}
-                    {a.error && <span className="text-destructive">{a.error}</span>}
-                    {a.progress === undefined && (
-                      <button aria-label={`Remove ${a.filename}`} className="text-muted-foreground hover:text-foreground" onClick={() => void removeAtt(a)}>
-                        <X className="size-3" />
-                      </button>
-                    )}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="flex items-center gap-0.5 px-3 py-2 border-t border-border shrink-0 pb-safe">
-            <span className="hidden sm:flex items-center gap-0.5">
-              <ToolButton label="Bold" onClick={() => exec("bold")}><Bold /></ToolButton>
-              <ToolButton label="Italic" onClick={() => exec("italic")}><Italic /></ToolButton>
-              <ToolButton label="Underline" onClick={() => exec("underline")}><Underline /></ToolButton>
-              <Popover
-                side="top"
-                open={linkOpen}
-                onOpenChange={setLinkOpen}
-                trigger={({ open }) => (
-                  <Button variant="ghost" size="icon-sm" aria-label="Link" title="Link" onMouseDown={(e) => e.preventDefault()} onClick={openLink} className={cn("text-muted-foreground hover:text-foreground", open && "bg-accent text-foreground")}>
-                    <Link2 />
-                  </Button>
-                )}
-              >
-                <form className="flex items-center gap-1.5 p-1.5" onSubmit={(e) => { e.preventDefault(); insertLink(); }}>
-                  <Input autoFocus value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} placeholder="https://" className="h-7 text-[13px] w-52" />
-                  <Button type="submit" size="sm" disabled={!linkUrl.trim()}><Check /> Add</Button>
-                </form>
-              </Popover>
-              <span className="hidden md:flex items-center gap-0.5">
-                <ToolButton label="Bulleted list" onClick={() => exec("insertUnorderedList")}><List /></ToolButton>
-                <ToolButton label="Numbered list" onClick={() => exec("insertOrderedList")}><ListOrdered /></ToolButton>
-                <ToolButton label="Quote" onClick={() => exec("formatBlock", "blockquote")}><Quote /></ToolButton>
-                <ToolButton label="Clear formatting" onClick={() => exec("removeFormat")}><RemoveFormatting /></ToolButton>
-              </span>
-            </span>
-            <ToolButton label="Attach files" onClick={() => fileRef.current?.click()}><Paperclip /></ToolButton>
-            <input ref={fileRef} type="file" multiple className="hidden" onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
-            <span className="flex-1" />
-            {status && (
-              <span className="text-xs tnum mr-1 hidden sm:inline text-tertiary" aria-live="polite">
-                {status}
-              </span>
-            )}
-            <ToolButton label={isEmpty() && !draftId ? "Close" : "Discard draft"} onClick={discard}><Trash2 /></ToolButton>
-            <Popover
-              side="top"
-              align="right"
-              open={schedOpen}
-              onOpenChange={setSchedOpen}
-              trigger={() => (
-                <Button variant="ghost" size="icon-sm" aria-label="Schedule send" disabled={busy || noRecipients} className={cn(schedOpen && "bg-accent")}>
-                  <CalendarClock />
-                </Button>
               )}
-            >
-              <DateTimePicker title="Send later" verb="Schedule" onPick={(ms) => { setSchedOpen(false); void doSend(ms); }} />
-            </Popover>
-            <Button size="sm" className="gap-1.5 ml-1" disabled={busy || !mailboxId || noRecipients} onClick={() => void doSend()} title="Send (⌘↵)">
-              <Send className="size-4" /> Send
-            </Button>
-          </div>
-        </div>
+            </div>
 
-        <Confirm
-          open={ask === "discard"}
-          onClose={() => setAsk(null)}
-          onConfirm={() => void reallyDiscard()}
-          title="Discard this message?"
-          body="The draft is deleted and the text is gone."
-          confirmLabel="Discard"
-        />
-        <Confirm
-          open={ask === "subject"}
-          onClose={() => setAsk(null)}
-          onConfirm={() => void doSend(undefined, true)}
-          title="Send without a subject?"
-          body="The recipient will see “(no subject)”."
-          confirmLabel="Send"
-        />
-      </div>
-    </Sheet>
+            {files.length > 0 && (
+              <ul className="flex flex-wrap gap-1.5">
+                {files.map((f) => (
+                  <li key={f.id} className="flex h-8 max-w-full items-center gap-1.5 rounded-md bg-kumo-recessed pr-1 pl-2 text-sm">
+                    {f.uploading ? <Loader size={14} /> : <PaperclipIcon className="shrink-0" />}
+                    <span className="truncate">{f.filename}</span>
+                    <span className={cn("shrink-0", f.error ? "text-kumo-danger" : "text-kumo-subtle")}>{f.error ?? fmtSize(f.size)}</span>
+                    <Button variant="ghost" size="xs" shape="square" aria-label={`Remove ${f.filename}`} icon={<XIcon />} disabled={f.uploading} onClick={() => removeFile(f)} />
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <div className="flex items-center gap-0.5">
+              <div className="hidden items-center gap-0.5 sm:flex">
+                {FORMATS.map((f) => (
+                  // Keep the text selected while the button is pressed.
+                  <Tooltip key={f.label} content={f.label} render={<Button variant="ghost" size="sm" shape="square" aria-label={f.label} icon={f.icon} onMouseDown={(e) => e.preventDefault()} onClick={() => format(f.command, f.value)} />} />
+                ))}
+                <Popover
+                  open={linkOpen}
+                  onOpenChange={(o) => {
+                    const s = window.getSelection();
+                    if (o) selection.current = s?.rangeCount && body.current.contains(s.anchorNode) ? s.getRangeAt(0).cloneRange() : null;
+                    setLinkOpen(o);
+                  }}
+                >
+                  <Popover.Trigger render={<Button variant="ghost" size="sm" shape="square" aria-label="Link" icon={<LinkIcon />} onMouseDown={(e) => e.preventDefault()} />} />
+                  <Popover.Content>
+                    <form
+                      className="flex gap-2"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        addLink(String(new FormData(e.currentTarget).get("url")).trim());
+                      }}
+                    >
+                      <Input name="url" aria-label="Link address" placeholder="example.com" required autoFocus />
+                      <Button type="submit">Add</Button>
+                    </form>
+                  </Popover.Content>
+                </Popover>
+              </div>
+              <Tooltip content="Attach files" render={<Button variant="ghost" size="sm" shape="square" aria-label="Attach files" icon={<PaperclipIcon />} onClick={() => fileInput.current?.click()} />} />
+              <input ref={fileInput} type="file" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
+              <span className="ml-auto pr-1 text-sm text-kumo-subtle" aria-live="polite">{status}</span>
+              <Tooltip content="Discard" render={<Button variant="ghost" size="sm" shape="square" aria-label="Discard" icon={<TrashIcon />} onClick={() => (isEmpty() ? void discard() : setAsk("discard"))} />} />
+              <Popover>
+                <Popover.Trigger render={<Button variant="ghost" size="sm" shape="square" aria-label="Send later" icon={<CalendarDotsIcon />} disabled={sending} />} />
+                <Popover.Content align="end">
+                  <Popover.Title>Send later</Popover.Title>
+                  <div className="mt-2 flex w-64 flex-col gap-1">
+                    {sendLaterOptions().map((o) => (
+                      <Button key={o.label} variant="ghost" className="justify-between" onClick={() => void send(o.at)}>
+                        {o.label}<span className="font-normal text-kumo-subtle">{fmtFull(o.at)}</span>
+                      </Button>
+                    ))}
+                    <Input type="datetime-local" label="Another time" value={customTime} onChange={(e) => setCustomTime(e.target.value)} />
+                    <Button variant="primary" disabled={!(later > Date.now())} onClick={() => void send(later)}>Schedule</Button>
+                  </div>
+                </Popover.Content>
+              </Popover>
+              <Button variant="primary" icon={<PaperPlaneTiltIcon />} loading={sending} title="⌘ Enter" onClick={() => void send()}>Send</Button>
+            </div>
+          </div>
+        </LayerDialog.Body>
+      </LayerDialog.Content>
+
+      <Confirm open={ask === "discard"} onClose={() => setAsk(null)} onConfirm={() => void discard()} title="Discard this message?" action="Discard">
+        The draft and its files are deleted.
+      </Confirm>
+      <Confirm open={ask === "subject"} onClose={() => setAsk(null)} onConfirm={() => void send(undefined, true)} title="Send without a subject?" action="Send" destructive={false}>
+        The recipient will see an empty subject line.
+      </Confirm>
+    </LayerDialog.Root>
   );
 }

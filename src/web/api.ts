@@ -15,21 +15,12 @@ export class ApiError extends Error {
 }
 
 async function request<R>(method: string, path: string, body?: unknown): Promise<R> {
-  const headers: Record<string, string> = {};
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const json = body !== undefined && !(body instanceof FormData);
   const res = await fetch(path, {
     method,
-    headers,
-    credentials: "include",
-    body: body === undefined ? undefined : JSON.stringify(body),
+    headers: json ? { "Content-Type": "application/json" } : undefined,
+    body: json ? JSON.stringify(body) : (body as FormData | undefined),
   });
-  if (res.status === 401) {
-    const p = location.pathname;
-    if (!p.startsWith("/login") && !p.startsWith("/setup")) {
-      location.href = "/login?next=" + encodeURIComponent(p + location.search);
-    }
-    throw new ApiError(401, "Please log in");
-  }
   const text = await res.text();
   let data: unknown = null;
   try {
@@ -37,21 +28,30 @@ async function request<R>(method: string, path: string, body?: unknown): Promise
   } catch {
     data = { error: text };
   }
+  const errBody = (data as T.ApiErrorBody | null) ?? null;
+  // Only a session expiry bounces to /login — other 401s (wrong password, bad
+  // 2FA code, wrong current password) are ordinary errors shown where they happened.
+  if (res.status === 401 && errBody?.error === "unauthorized") {
+    const p = location.pathname;
+    if (!p.startsWith("/login") && !p.startsWith("/setup")) {
+      location.href = "/login?next=" + encodeURIComponent(p + location.search);
+    }
+    throw new ApiError(401, errBody?.message?.trim() || "Please log in", "unauthorized", errBody);
+  }
   if (!res.ok) {
-    const body = (data as T.ApiErrorBody | null) ?? null;
-    const code = body?.error || res.statusText || "Request failed";
+    const code = errBody?.error || res.statusText || "Request failed";
     // Prefer the server's own message: provider errors carry the real reason.
-    throw new ApiError(res.status, body?.message?.trim() || humanize(code), code, body);
+    throw new ApiError(res.status, errBody?.message?.trim() || humanize(code), code, errBody);
   }
   return data as R;
 }
 
+// Codes the Worker can actually emit — everything else falls back to a readable form.
 function humanize(code: string): string {
   const map: Record<string, string> = {
     invalid_credentials: "Wrong email or password.",
     setup_done: "Setup has already been completed. Just log in.",
     unauthorized: "Please log in.",
-    forbidden: "You don't have permission to do that.",
     not_found: "Not found.",
     draft_in_flight: "This draft is already being sent.",
     too_many_recipients: "Too many recipients (max 50).",
@@ -59,14 +59,11 @@ function humanize(code: string): string {
     send_at_too_far: "You can't schedule more than a year ahead.",
     body_too_large: "The message body is too large.",
     attachments_too_large: "Attachments total more than 18 MB.",
-    attachment_missing: "An attachment could not be read.",
     schedule_failed: "Scheduling failed — the draft is unchanged.",
     reply_from_other_mailbox: "Replies must go out from the address that received the thread.",
     label_exists: "A label with that name already exists.",
-    label_limit: "You can have at most 20 labels.",
     too_many_labels: "You can have at most 20 labels.",
     label_not_found: "Label not found.",
-    draft_locked: "This draft is scheduled or sending — cancel it first.",
     draft_scheduled: "This draft is scheduled or sending — cancel it first.",
     draft_not_found: "Draft not found.",
     not_scheduled: "That draft isn't scheduled.",
@@ -87,16 +84,15 @@ function humanize(code: string): string {
     invalid_mailbox: "Pick one of your addresses.",
     invalid_folder: "Can't move there.",
     invalid_email: "That doesn't look like an email address.",
-    no_mailbox: "Pick an address to send from.",
     no_recipients: "Add at least one recipient.",
     mx_in_use: "That domain already receives mail somewhere else.",
-    thread_not_found: "That conversation isn't here anymore.",
     message_not_found: "That message isn't here anymore.",
     name_required: "A name is needed.",
     password_too_short: "Use at least 8 characters.",
     endpoint_required: "A push endpoint is needed.",
     invalid_subscription: "That push subscription isn't valid.",
     send_failed: "Couldn't send.",
+    unknown_action: "That action isn't understood.",
     bad_request: "That request wasn't understood.",
     internal_error: "Something went wrong — try again.",
     migration_failed: "Database update failed.",
@@ -125,16 +121,22 @@ export const keys = {
   threads: (folder: string, scope = "", label = "", unread = "") => ["threads", folder, scope, label, unread] as const,
   thread: (id: string) => ["thread", id] as const,
   suggest: (q: string) => ["suggest", q] as const,
-  labels: ["labels"] as const,
   drafts: ["drafts"] as const,
-  draft: (id: string) => ["draft", id] as const,
   search: (q: string) => ["search", q] as const,
 };
 
-function invalidateMail(qc: QueryClient) {
+export function invalidateMail(qc: QueryClient) {
   for (const k of [["threads"], ["thread"], ["counts"], ["search"], ["drafts"], ["me"]]) {
     qc.invalidateQueries({ queryKey: k });
   }
+}
+
+interface Page {
+  important?: T.ThreadSummary[];
+  threads?: T.ThreadSummary[];
+}
+interface InfiniteData {
+  pages: Page[];
 }
 
 /** Every cached list that holds thread rows: folder lists and search pages. */
@@ -144,20 +146,129 @@ function* listCaches(qc: QueryClient) {
   }
 }
 
-/** Optimistically drop threads from every list page cache. Returns the removed rows for rollback. */
-function removeThreadsFromLists(qc: QueryClient, ids: string[]) {
+export type ThreadAction = {
+  ids: string[];
+  action: "move" | "delete" | "read" | "unread" | "spam" | "not_spam" | "label" | "important";
+  folder?: "inbox" | "archive" | "trash" | "spam";
+  label_id?: string | null;
+  on?: boolean;
+};
+
+interface PrevThreadState {
+  folder?: string;
+  label_id?: string | null;
+  unread?: boolean;
+  important?: boolean;
+}
+
+/** Snapshot each thread's current state from every cached list, then the open-thread cache. */
+export function snapshotThreads(qc: QueryClient, ids: string[]): Map<string, PrevThreadState> {
+  const out = new Map<string, PrevThreadState>();
   const set = new Set(ids);
+  for (const [, data] of listCaches(qc)) {
+    for (const p of (data as InfiniteData)?.pages ?? []) {
+      for (const t of [...(p.important ?? []), ...(p.threads ?? [])]) {
+        if (set.has(t.id) && !out.has(t.id)) out.set(t.id, { folder: t.folder, label_id: t.label_id, unread: t.unread, important: t.important });
+      }
+    }
+  }
+  // Opened straight from a notification or link, a thread lives only in its own cache.
+  for (const id of ids) {
+    if (!out.has(id)) {
+      const d = qc.getQueryData<T.ThreadDetail>(keys.thread(id));
+      if (d) out.set(id, { folder: d.folder, label_id: d.label_id, unread: d.unread, important: d.important });
+    }
+  }
+  return out;
+}
+
+/** Undo steps that restore each thread's previous state — one request per group. */
+export function undoActions(a: ThreadAction, prev: Map<string, PrevThreadState>): ThreadAction[] {
+  const byKey = <K>(keyOf: (id: string) => K): Map<K, string[]> => {
+    const m = new Map<K, string[]>();
+    for (const id of a.ids) {
+      const k = keyOf(id);
+      const arr = m.get(k);
+      if (arr) arr.push(id);
+      else m.set(k, [id]);
+    }
+    return m;
+  };
+  switch (a.action) {
+    case "move": {
+      const out: ThreadAction[] = [];
+      for (const [f, ids] of byKey((id) => prev.get(id)?.folder ?? "inbox")) {
+        out.push({ ids, action: "move", folder: f === "archive" || f === "trash" || f === "spam" ? f : "inbox" });
+      }
+      return out;
+    }
+    case "spam":
+      return [{ ids: a.ids, action: "not_spam" }];
+    case "not_spam":
+      return [{ ids: a.ids, action: "spam" }];
+    case "read":
+      return [...byKey((id) => prev.get(id)?.unread !== false).entries()].filter(([v]) => v).map(([, ids]) => ({ ids, action: "unread" as const }));
+    case "unread":
+      return [...byKey((id) => prev.get(id)?.unread !== true).entries()].filter(([v]) => v).map(([, ids]) => ({ ids, action: "read" as const }));
+    case "important":
+      return [...byKey((id) => prev.get(id)?.important ?? !a.on).entries()].map(([v, ids]) => ({ ids, action: "important" as const, on: v }));
+    case "label":
+      return [...byKey((id) => prev.get(id)?.label_id ?? null).entries()].map(([lid, ids]) => ({ ids, action: "label" as const, label_id: lid }));
+    default:
+      return [];
+  }
+}
+
+/** The fields an action changes on a thread. */
+function changes(a: ThreadAction): Partial<T.ThreadSummary> {
+  switch (a.action) {
+    case "move":
+      return { folder: a.folder };
+    case "spam":
+      return { folder: "spam" };
+    case "not_spam":
+      return { folder: "inbox" };
+    case "read":
+    case "unread":
+      return { unread: a.action === "unread" };
+    case "label":
+      return { label_id: a.label_id ?? null };
+    case "important":
+      return { important: !!a.on };
+    case "delete":
+      return {};
+  }
+}
+
+/** Whether a changed row still belongs in the cached list with this query key. */
+function stays(key: readonly unknown[], t: T.ThreadSummary): boolean {
+  if (key[0] === "search") return t.folder !== "trash" && t.folder !== "spam";
+  const [, folder, , label, unread] = key as ReturnType<typeof keys.threads>;
+  const inFolder = folder === "sent" ? t.folder !== "trash" : t.folder === folder;
+  return inFolder && (!label || t.label_id === label) && (!unread || t.unread);
+}
+
+/** Optimistically apply an action to every list page cache. Returns backups for rollback. */
+function applyToLists(qc: QueryClient, a: ThreadAction) {
+  const patch = changes(a);
+  const set = new Set(a.ids);
+  const remove = a.action === "delete";
   const backups: [readonly unknown[], unknown][] = [];
   for (const [key, data] of listCaches(qc)) {
     backups.push([key, data]);
-    qc.setQueryData(key, (old: any) => {
+    qc.setQueryData(key, (old: InfiniteData | undefined) => {
       if (!old?.pages) return old;
+      const mapRow = (t: T.ThreadSummary): T.ThreadSummary | null => {
+        if (!set.has(t.id)) return t;
+        const next = { ...t, ...patch };
+        return !remove && stays(key, next) ? next : null;
+      };
       return {
         ...old,
-        pages: old.pages.map((p: any) => ({
+        pages: old.pages.map((p) => ({
           ...p,
-          important: (p.important ?? []).filter((t: T.ThreadSummary) => !set.has(t.id)),
-          threads: (p.threads ?? []).filter((t: T.ThreadSummary) => !set.has(t.id)),
+          important: (p.important ?? []).map(mapRow).filter((t): t is T.ThreadSummary => !!t),
+          threads: (p.threads ?? []).map(mapRow).filter((t): t is T.ThreadSummary => !!t),
         })),
       };
     });
@@ -166,6 +277,18 @@ function removeThreadsFromLists(qc: QueryClient, ids: string[]) {
 }
 function restoreListBackups(qc: QueryClient, backups: [readonly unknown[], unknown][]) {
   for (const [key, data] of backups) qc.setQueryData(key, data);
+}
+
+export function useThreadAction() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (a: ThreadAction) => api.post<{ ok: boolean; count: number }>("/api/threads/actions", a),
+    onMutate: (a) => applyToLists(qc, a),
+    onError: (_e, _a, backups) => {
+      if (backups) restoreListBackups(qc, backups);
+    },
+    onSettled: () => invalidateMail(qc),
+  });
 }
 
 // ---------- Me / counts ----------
@@ -216,125 +339,6 @@ export function useSearch(q: string, scope: { mailbox?: string; domain?: string 
   });
 }
 
-export type ThreadAction = {
-  ids: string[];
-  action: "move" | "delete" | "read" | "unread" | "spam" | "not_spam" | "label" | "important";
-  folder?: "inbox" | "archive" | "trash" | "spam";
-  label_id?: string | null;
-  on?: boolean;
-};
-/** Optimistically patch rows in every list page cache. Returns backups for rollback. */
-function patchThreadsInLists(qc: QueryClient, ids: string[], patch: Partial<T.ThreadSummary>) {
-  const set = new Set(ids);
-  const backups: [readonly unknown[], unknown][] = [];
-  for (const [key, data] of listCaches(qc)) {
-    backups.push([key, data]);
-    qc.setQueryData(key, (old: any) => {
-      if (!old?.pages) return old;
-      return {
-        ...old,
-        pages: old.pages.map((p: any) => ({
-          ...p,
-          important: (p.important ?? []).map((t: T.ThreadSummary) => (set.has(t.id) ? { ...t, ...patch } : t)),
-          threads: (p.threads ?? []).map((t: T.ThreadSummary) => (set.has(t.id) ? { ...t, ...patch } : t)),
-        })),
-      };
-    });
-  }
-  return backups;
-}
-
-interface PrevThreadState {
-  folder?: string;
-  label_id?: string | null;
-  unread?: boolean;
-  important?: boolean;
-}
-
-/** Snapshot each thread's current row state from every cached list (threads + search). */
-export function snapshotThreads(qc: QueryClient, ids: string[]): Map<string, PrevThreadState> {
-  const out = new Map<string, PrevThreadState>();
-  const set = new Set(ids);
-  for (const [, data] of listCaches(qc)) {
-    for (const p of (data as any)?.pages ?? []) {
-      for (const t of [...(p.important ?? []), ...(p.threads ?? [])] as T.ThreadSummary[]) {
-        if (set.has(t.id) && !out.has(t.id)) out.set(t.id, { folder: t.folder, label_id: t.label_id, unread: t.unread, important: t.important });
-      }
-    }
-  }
-  return out;
-}
-
-/** Undo steps that restore each thread's previous state — one request per group. */
-export function undoActions(a: ThreadAction, prev: Map<string, PrevThreadState>): ThreadAction[] {
-  const byKey = <K>(keyOf: (id: string) => K): Map<K, string[]> => {
-    const m = new Map<K, string[]>();
-    for (const id of a.ids) {
-      const k = keyOf(id);
-      const arr = m.get(k);
-      if (arr) arr.push(id);
-      else m.set(k, [id]);
-    }
-    return m;
-  };
-  switch (a.action) {
-    case "move": {
-      const out: ThreadAction[] = [];
-      for (const [f, ids] of byKey((id) => prev.get(id)?.folder ?? "inbox")) {
-        out.push({ ids, action: "move", folder: f === "archive" || f === "trash" || f === "spam" ? f : "inbox" });
-      }
-      return out;
-    }
-    case "spam":
-      return [{ ids: a.ids, action: "not_spam" }];
-    case "not_spam":
-      return [{ ids: a.ids, action: "spam" }];
-    case "read":
-      return [...byKey((id) => prev.get(id)?.unread !== false).entries()].filter(([v]) => v).map(([, ids]) => ({ ids, action: "unread" as const }));
-    case "unread":
-      return [...byKey((id) => prev.get(id)?.unread !== true).entries()].filter(([v]) => v).map(([, ids]) => ({ ids, action: "read" as const }));
-    case "important":
-      return [...byKey((id) => prev.get(id)?.important ?? !a.on).entries()].map(([v, ids]) => ({ ids, action: "important" as const, on: v }));
-    case "label":
-      return [...byKey((id) => prev.get(id)?.label_id ?? null).entries()].map(([lid, ids]) => ({ ids, action: "label" as const, label_id: lid }));
-    default:
-      return [];
-  }
-}
-
-export function useThreadAction() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (a: ThreadAction) => api.post<{ ok: boolean; count: number }>("/api/threads/actions", a),
-    onMutate: (a) => {
-      if (["move", "delete", "spam", "not_spam"].includes(a.action)) return removeThreadsFromLists(qc, a.ids);
-      if (a.action === "read" || a.action === "unread") {
-        const unread = a.action === "unread" ? 1 : 0;
-        // Inbox count moves with read/unread on inbox threads.
-        const set = new Set(a.ids);
-        let delta = 0;
-        for (const [, data] of qc.getQueriesData<{ pages: { threads: T.ThreadSummary[]; important: T.ThreadSummary[] }[] }>({ queryKey: ["threads"] })) {
-          for (const p of data?.pages ?? []) {
-            for (const t of [...(p.threads ?? []), ...(p.important ?? [])]) {
-              if (set.has(t.id) && t.folder === "inbox" && Number(t.unread) !== unread) delta += unread ? 1 : -1;
-            }
-          }
-        }
-        const backups = patchThreadsInLists(qc, a.ids, { unread: !!unread });
-        if (delta) qc.setQueryData(keys.counts, (old: T.Counts | undefined) => (old ? { ...old, inbox: Math.max(0, old.inbox + delta) } : old));
-        return backups;
-      }
-      if (a.action === "important") return patchThreadsInLists(qc, a.ids, { important: !!a.on });
-      if (a.action === "label") return patchThreadsInLists(qc, a.ids, { label_id: a.label_id ?? null });
-      return undefined;
-    },
-    onError: (_e, _a, backups) => {
-      if (backups) restoreListBackups(qc, backups);
-    },
-    onSettled: () => invalidateMail(qc),
-  });
-}
-
 // ---------- Contacts ----------
 export function useSuggest(q: string, enabled = true) {
   return useQuery({
@@ -355,4 +359,3 @@ export function useDrafts() {
 export function useDomains(enabled = true) {
   return useQuery({ queryKey: ["domains"], queryFn: () => api.get<T.Domain[]>("/api/domains"), enabled });
 }
-

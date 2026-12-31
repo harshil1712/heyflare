@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useState, createContext, useContext } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
+import { SkeletonLine } from "@cloudflare/kumo";
 import { useMe } from "./api";
-import { ToastProvider } from "./components/Toast";
 import { Shell } from "./components/Shell";
 import { Composer, type ComposeSeed } from "./components/Composer";
 import Login from "./pages/Login";
 import Setup from "./pages/Setup";
-import { Skeleton } from "@/components/ui/skeleton";
 
 interface ComposeRequest {
   seed: ComposeSeed;
+  /** Fresh key per open so a second open always resets the composer. */
+  key: number;
 }
 const ComposeContext = createContext<{ open: (seed: ComposeSeed) => void }>({ open: () => {} });
 export const useCompose = () => useContext(ComposeContext);
@@ -19,7 +20,7 @@ function useTheme(theme: "light" | "dark" | "system" | undefined) {
     const root = document.documentElement;
     const apply = () => {
       const dark = theme === "dark" || (theme !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-      root.classList.toggle("dark", dark);
+      root.setAttribute("data-mode", dark ? "dark" : "light");
     };
     apply();
     if (theme === "system" || theme === undefined) {
@@ -34,35 +35,36 @@ export default function App() {
   const me = useMe();
   const [compose, setCompose] = useState<ComposeRequest | null>(null);
   useTheme(me.data?.user?.settings.theme);
-  const ctx = useMemo(() => ({ open: (seed: ComposeSeed) => setCompose({ seed }) }), []);
+  const ctx = useMemo(
+    () => ({ open: (seed: ComposeSeed) => setCompose((c) => ({ seed, key: (c?.key ?? 0) + 1 })) }),
+    [],
+  );
 
   return (
     <ComposeContext.Provider value={ctx}>
-      <ToastProvider>
-        <Routes>
-          <Route path="/login" element={<Login />} />
-          <Route path="/setup" element={<Setup />} />
-          <Route
-            path="/*"
-            element={
-              me.isLoading ? (
-                <div className="p-8 space-y-3 max-w-md mx-auto">
-                  <Skeleton className="h-8 w-48" />
-                  <Skeleton className="h-12 w-full" />
-                  <Skeleton className="h-12 w-full" />
-                </div>
-              ) : me.data?.setup_required ? (
-                <Navigate to="/setup" replace />
-              ) : !me.data?.user ? (
-                <Navigate to="/login" replace />
-              ) : (
-                <Shell />
-              )
-            }
-          />
-        </Routes>
-        {compose && <Composer seed={compose.seed} onClose={() => setCompose(null)} />}
-      </ToastProvider>
+      <Routes>
+        <Route path="/login" element={<Login />} />
+        <Route path="/setup" element={<Setup />} />
+        <Route
+          path="/*"
+          element={
+            me.isLoading ? (
+              <div className="mx-auto max-w-md space-y-3 p-8">
+                <SkeletonLine className="h-8 w-48" />
+                <SkeletonLine className="h-12 w-full" />
+                <SkeletonLine className="h-12 w-full" />
+              </div>
+            ) : me.data?.setup_required ? (
+              <Navigate to="/setup" replace />
+            ) : !me.data?.user ? (
+              <Navigate to="/login" replace />
+            ) : (
+              <Shell />
+            )
+          }
+        />
+      </Routes>
+      {compose && <Composer key={compose.key} seed={compose.seed} onClose={() => setCompose((c) => (c === compose ? null : c))} />}
     </ComposeContext.Provider>
   );
 }

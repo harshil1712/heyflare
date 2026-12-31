@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DOMPurify from "dompurify";
-import { ChevronDown, ShieldCheck } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { CaretDownIcon, ShieldCheckIcon } from "@phosphor-icons/react";
+import { Button, SkeletonLine, cn } from "@cloudflare/kumo";
 import { textToHtml } from "../lib/format";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
 
 DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   if (node.tagName === "A") {
@@ -17,16 +14,16 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
 // Elements that mail clients use to wrap the quoted history of a thread.
 const QUOTE_SELECTOR = [".gmail_quote", "blockquote[type=cite]", ".yahoo_quoted", "#divRplyFwdMsg", "#appendonsend", ".moz-cite-prefix", ".protonmail_quote", "div[id^='yiv'] blockquote", ".hey-quote"].join(",");
 
-/** Reads the app's current grayscale palette so the iframe can follow the theme. */
+/** Reads the app's theme so the iframe can follow it. */
 function readTheme() {
-  const cs = getComputedStyle(document.documentElement);
-  const get = (n: string, fb: string) => cs.getPropertyValue(n).trim() || fb;
+  const cs = getComputedStyle(document.body);
+  const get = (n: string, fb = "") => cs.getPropertyValue(n).trim() || fb;
   return {
-    dark: document.documentElement.classList.contains("dark"),
-    fg: get("--foreground", "#37352f"),
-    bg: get("--background", "#ffffff"),
-    muted: get("--muted-foreground", "rgba(55,53,47,.65)"),
-    border: get("--border", "rgba(55,53,47,.09)"),
+    dark: document.documentElement.getAttribute("data-mode") === "dark",
+    fg: get("--text-color-kumo-default") || "#37352f",
+    bg: get("--color-kumo-base") || "#ffffff",
+    muted: get("--text-color-kumo-subtle") || "rgba(55,53,47,.65)",
+    border: get("--color-kumo-line") || "rgba(55,53,47,.09)",
   };
 }
 
@@ -34,7 +31,7 @@ function useTheme() {
   const [t, setT] = useState(readTheme);
   useEffect(() => {
     const mo = new MutationObserver(() => setT(readTheme()));
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme"] });
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-mode"] });
     return () => mo.disconnect();
   }, []);
   return t;
@@ -64,41 +61,26 @@ function baseStyle(t: ReturnType<typeof readTheme>, ownBg: boolean) {
   return `
   html{color-scheme:${scheme};}
   html,body{margin:0;padding:0;background:transparent;}
-  body{display:flow-root;font-family:"Geist Variable",Geist,system-ui,-apple-system,sans-serif;font-size:14px;line-height:1.6;color:${fg};word-wrap:break-word;overflow-wrap:anywhere;}
+  body{display:flow-root;font-family:system-ui,-apple-system,sans-serif;font-size:14px;line-height:1.6;color:${fg};word-wrap:break-word;overflow-wrap:anywhere;}
   img{max-width:100% !important;height:auto;}
   table{max-width:100% !important;}
   a{color:${fg};text-decoration:underline;text-underline-offset:2px;}
   blockquote{border-left:2px solid ${border};margin:.5em 0;padding-left:1em;color:${muted};}
-  pre{white-space:pre-wrap;font-family:"Geist Mono Variable","Geist Mono",ui-monospace,Menlo,monospace;font-size:12.5px;}
+  pre{white-space:pre-wrap;font-family:ui-monospace,Menlo,monospace;font-size:12.5px;}
   ::selection{background:${fg};color:${ownBg ? "#ffffff" : t.bg};}
   .hey-quoted-hidden{display:none !important;}
 `;
 }
 
 /** Renders email HTML in a sandboxed iframe that auto-sizes to its content. */
-export function HtmlBody({
-  html,
-  text,
-  trackers = [],
-  plain,
-  collapseQuotes = true,
-  className,
-}: {
-  html: string;
-  text?: string;
-  trackers?: string[];
-  plain?: boolean;
-  /** Hide the quoted history of the thread behind a "Show quoted text" toggle. */
-  collapseQuotes?: boolean;
-  className?: string;
-}) {
+export function HtmlBody({ html, text, trackers = [] }: { html: string; text?: string; trackers?: string[] }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(48);
   const [ready, setReady] = useState(false);
   const [quoted, setQuoted] = useState<{ count: number; shown: boolean }>({ count: 0, shown: false });
   const theme = useTheme();
 
-  const usePlain = plain || !html;
+  const usePlain = !html;
   const ownBg = !usePlain && paintsOwnBackground(html);
   // Painted emails get a light slab only in dark mode; everything else sits directly on the page.
   const slab = ownBg && theme.dark;
@@ -127,7 +109,7 @@ export function HtmlBody({
   const onLoad = useCallback(() => {
     const doc = ref.current?.contentDocument;
     if (!doc) return;
-    if (collapseQuotes && !usePlain) {
+    if (!usePlain) {
       // Start collapsed: pass the *current* state, not its inverse (that left the quotes visible
       // while the button still said "Show quoted text", so the first click appeared to do nothing).
       const count = applyQuotes(quoted.shown);
@@ -174,7 +156,7 @@ export function HtmlBody({
       window.open(href, "_blank", "noopener,noreferrer");
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resize, collapseQuotes, usePlain, applyQuotes]);
+  }, [resize, usePlain, applyQuotes]);
 
   useEffect(() => {
     const onWin = () => resize();
@@ -190,16 +172,19 @@ export function HtmlBody({
   };
 
   return (
-    <div className={cn("relative", className)}>
+    <div className="relative">
       {trackers.length > 0 && (
         <div className="mb-2">
-          <Badge variant="secondary" className="max-w-full font-normal text-muted-foreground" title={trackers.join(", ")}>
-            <ShieldCheck />
+          <span
+            className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-kumo-recessed px-2 py-1 text-xs text-kumo-subtle"
+            title={trackers.join(", ")}
+          >
+            <ShieldCheckIcon className="shrink-0" />
             <span className="truncate">
               Blocked {trackers.length} tracker{trackers.length === 1 ? "" : "s"} · {trackers.slice(0, 2).join(", ")}
               {trackers.length > 2 ? ` +${trackers.length - 2}` : ""}
             </span>
-          </Badge>
+          </span>
         </div>
       )}
       <div className={cn("relative overflow-hidden", slab && "rounded-md bg-white px-3 py-2", !ready && "opacity-0")} style={{ minHeight: ready ? undefined : 48 }}>
@@ -215,13 +200,12 @@ export function HtmlBody({
       </div>
       {!ready && (
         <div className="absolute inset-x-0 top-0 space-y-2 pt-1">
-          <Skeleton className="h-3 w-4/5" />
-          <Skeleton className="h-3 w-3/5" />
+          <SkeletonLine className="h-3 w-4/5" />
+          <SkeletonLine className="h-3 w-3/5" />
         </div>
       )}
       {quoted.count > 0 && (
-        <Button variant="ghost" size="xs" className="mt-2 text-muted-foreground" onClick={toggleQuotes}>
-          <ChevronDown className={cn("transition-transform", quoted.shown && "rotate-180")} />
+        <Button variant="ghost" size="xs" className="mt-2 text-kumo-subtle" icon={<CaretDownIcon className={cn(quoted.shown && "rotate-180")} />} onClick={toggleQuotes}>
           {quoted.shown ? "Hide quoted text" : "Show quoted text"}
         </Button>
       )}

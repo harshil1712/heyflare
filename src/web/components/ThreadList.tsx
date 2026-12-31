@@ -1,18 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import type { Label, ThreadSummary } from "@shared/types";
-import { Archive, Check, CheckCheck, Flag, Inbox as InboxIcon, MailOpen, Paperclip, Tag, Trash2, X } from "lucide-react";
-import { cn } from "@/lib/utils";
+import {
+  CheckIcon,
+  ChecksIcon,
+  EnvelopeOpenIcon,
+  PaperclipIcon,
+  TagIcon,
+  XIcon,
+} from "@phosphor-icons/react";
+import { Button, Checkbox, DropdownMenu, Empty, SkeletonLine, Tooltip, cn } from "@cloudflare/kumo";
 import { fmtTime } from "../lib/format";
 import { mailboxDomain, type DomainGroup } from "../lib/domains";
+import { Confirm } from "./Confirm";
 import { DomainTile } from "./DomainTile";
-import { Skeleton } from "@/components/ui/skeleton";
-import { useThreadAction, useMe, snapshotThreads, undoActions, type ThreadAction } from "../api";
-import { useQueryClient } from "@tanstack/react-query";
-import { useToast } from "./Toast";
-import { Confirm } from "./Modal";
+import { useMe, type ThreadAction } from "../api";
+import { useThreadActions } from "../lib/thread-actions";
+import { ACTIONS, folderActions, type ActionDef } from "../lib/actions";
 import { useKeys } from "../lib/keys";
-import { Popover, Menu, MenuItem, MenuLabel } from "./Menu";
 
 /** "Priya, Ana" — first couple of participants, then a count. Own addresses don't appear. */
 function senderLabel(t: ThreadSummary, mine: Set<string>, folder: string, mailboxEmail: string): string {
@@ -28,24 +33,8 @@ function senderLabel(t: ThreadSummary, mine: Set<string>, folder: string, mailbo
   return shown.join(", ") + (participants.length > 2 ? ` +${participants.length - 2}` : "");
 }
 
-/** Fire an action and toast with Undo — via mutateAsync so it survives unmount. */
-export function useActionToast() {
-  const act = useThreadAction();
-  const qc = useQueryClient();
-  const { toast } = useToast();
-  return (a: ThreadAction, msg: string) => {
-    const undos = undoActions(a, snapshotThreads(qc, a.ids));
-    void act.mutateAsync(a).then(
-      () =>
-        toast(
-          msg,
-          undos.length
-            ? { action: { label: "Undo", onClick: () => { for (const u of undos) void act.mutateAsync(u).catch(() => {}); } } }
-            : undefined
-        ),
-      (e) => toast((e as Error).message, { kind: "error" })
-    );
-  };
+function GhostIcon({ label, onClick, icon }: { label: string; onClick: () => void; icon: React.ReactNode }) {
+  return <Tooltip content={label} render={<Button variant="ghost" size="sm" shape="square" aria-label={label} icon={icon} onClick={onClick} />} />;
 }
 
 function ThreadRow({
@@ -56,7 +45,7 @@ function ThreadRow({
   checked,
   folder,
   onCheck,
-  onDelete,
+  onAction,
   mine,
 }: {
   t: ThreadSummary;
@@ -66,12 +55,12 @@ function ThreadRow({
   checked: boolean;
   folder: string;
   onCheck: (id: string, on: boolean) => void;
-  onDelete: (t: ThreadSummary) => void;
+  onAction: (a: ActionDef, ids: string[]) => void;
   mine: Set<string>;
 }) {
   const nav = useNavigate();
   const loc = useLocation();
-  const fire = useActionToast();
+  const { run } = useThreadActions();
   const g = mailboxDomain(groups, t.mailbox_id);
   const label = labels.find((l) => l.id === t.label_id);
   const params = loc.search;
@@ -87,20 +76,20 @@ function ThreadRow({
     }, 500);
   };
   const cancelPress = () => window.clearTimeout(pressTimer.current);
-
-  const quick = (a: ThreadAction, msg: string) => fire(a, msg);
   const mailboxEmail = groups.flatMap((x) => x.mailboxes).find((m) => m.id === t.mailbox_id)?.email ?? "";
 
   return (
     <div
       data-thread-id={t.id}
       className={cn(
-        "group relative flex items-start gap-3 px-3 py-2.5 border-b border-border cursor-pointer min-h-11",
-        selected ? "bg-selected" : "hover:bg-secondary/60",
-        checked && "bg-selected"
+        "group relative flex min-h-11 cursor-pointer items-start gap-3 border-b border-kumo-line px-3 py-2.5",
+        selected || checked ? "bg-kumo-tint" : "hover:bg-kumo-tint",
       )}
       onClick={() => {
-        if (longPressed.current) { longPressed.current = false; return; }
+        if (longPressed.current) {
+          longPressed.current = false;
+          return;
+        }
         nav(`/${folder}/t/${t.id}${params}`);
       }}
       role="link"
@@ -114,71 +103,35 @@ function ThreadRow({
       {/* Domain tile — on hover-capable devices the checkbox replaces it in the same box */}
       <span className="relative mt-0.5 block size-[18px] shrink-0">
         <DomainTile name={g?.name ?? ""} index={groups.indexOf(g!)} size={18} className={cn("absolute inset-0", checked ? "invisible" : "group-hover:invisible")} />
-        <button
-          type="button"
-          aria-label={`Select ${t.subject || "conversation"}`}
-          aria-pressed={checked}
-          className={cn(
-            "absolute inset-0 z-10 size-[18px] rounded border border-border bg-background items-center justify-center",
-            checked ? "flex" : "hidden group-hover:flex"
-          )}
-          onClick={(e) => {
-            e.stopPropagation();
-            onCheck(t.id, !checked);
-          }}
-        >
-          {checked && <Check className="size-3" />}
-        </button>
+        <span className={cn("absolute inset-0 items-center justify-center", checked ? "flex" : "hidden group-hover:flex")} onClick={(e) => e.stopPropagation()}>
+          <Checkbox aria-label={`Select ${t.subject || "conversation"}`} checked={checked} onCheckedChange={(on) => onCheck(t.id, on)} />
+        </span>
       </span>
-      <div className="flex-1 min-w-0">
+      <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
-          {t.unread ? <span className="size-1.5 rounded-full bg-foreground shrink-0 self-center" aria-label="Unread" /> : null}
-          <span className={cn("flex-1 min-w-0 truncate text-[13px]", t.unread && "font-semibold")}>
+          {t.unread ? <span className="size-1.5 shrink-0 self-center rounded-full bg-kumo-contrast" aria-label="Unread" /> : null}
+          <span className={cn("min-w-0 flex-1 truncate text-base", t.unread && "font-semibold")}>
             {senderLabel(t, mine, folder, mailboxEmail)}
-            {t.message_count > 1 && <span className="text-muted-foreground font-normal"> {t.message_count}</span>}
+            {t.message_count > 1 && <span className="font-normal text-kumo-subtle"> {t.message_count}</span>}
           </span>
-          {label && <span className="shrink-0 rounded border border-border px-1 text-[11px] text-muted-foreground truncate max-w-20">{label.name}</span>}
-          {t.has_attachments && <Paperclip className="size-3 text-muted-foreground shrink-0 self-center" />}
-          <span className="shrink-0 text-xs tnum text-muted-foreground">{fmtTime(t.last_message_at)}</span>
+          {label && <span className="max-w-20 shrink-0 truncate rounded border border-kumo-line px-1 text-xs text-kumo-subtle">{label.name}</span>}
+          {t.has_attachments && <PaperclipIcon className="size-3 shrink-0 self-center text-kumo-subtle" />}
+          <span className="shrink-0 text-xs text-kumo-subtle tabular-nums">{fmtTime(t.last_message_at)}</span>
         </div>
-        <div className="truncate text-[13px] leading-5">{t.subject || <span className="text-muted-foreground">(no subject)</span>}</div>
-        <div className="truncate text-xs text-muted-foreground leading-5">{t.snippet}</div>
+        <div className="truncate text-base">{t.subject || <span className="text-kumo-subtle">(no subject)</span>}</div>
+        <div className="truncate text-sm text-kumo-subtle">{t.snippet}</div>
       </div>
       {/* Hover quick actions — folder-appropriate */}
-      <div className="absolute right-2 top-1/2 -translate-y-1/2 hidden group-hover:flex items-center gap-0.5 rounded-md bg-popover ring-1 ring-border p-0.5 shadow-sm" onClick={(e) => e.stopPropagation()}>
-        {t.folder === "spam" ? (
-          <>
-            <button className="p-1.5 rounded hover:bg-accent" aria-label="Not spam" title="Not spam" onClick={() => quick({ ids: [t.id], action: "not_spam" }, "Moved to inbox — sender allowed")}>
-              <InboxIcon className="size-3.5" />
-            </button>
-            <button className="p-1.5 rounded hover:bg-accent" aria-label="Delete permanently" title="Delete permanently" onClick={() => onDelete(t)}>
-              <Trash2 className="size-3.5" />
-            </button>
-          </>
-        ) : t.folder === "trash" ? (
-          <>
-            <button className="p-1.5 rounded hover:bg-accent" aria-label="Move to inbox" title="Move to inbox" onClick={() => quick({ ids: [t.id], action: "move", folder: "inbox" }, "Moved to inbox")}>
-              <InboxIcon className="size-3.5" />
-            </button>
-            <button className="p-1.5 rounded hover:bg-accent" aria-label="Delete permanently" title="Delete permanently" onClick={() => onDelete(t)}>
-              <Trash2 className="size-3.5" />
-            </button>
-          </>
-        ) : (
-          <>
-            <button className="p-1.5 rounded hover:bg-accent" aria-label="Archive" title="Archive" onClick={() => quick({ ids: [t.id], action: "move", folder: "archive" }, "Archived")}>
-              <Archive className="size-3.5" />
-            </button>
-            <button className="p-1.5 rounded hover:bg-accent" aria-label="Move to trash" title="Move to trash" onClick={() => quick({ ids: [t.id], action: "move", folder: "trash" }, "Moved to trash")}>
-              <Trash2 className="size-3.5" />
-            </button>
-            {t.unread ? (
-              <button className="p-1.5 rounded hover:bg-accent" aria-label="Mark read" onClick={() => quick({ ids: [t.id], action: "read" }, "Marked read")}>
-                <Check className="size-3.5" />
-              </button>
-            ) : null}
-          </>
-        )}
+      <div
+        className="absolute top-1/2 right-2 hidden -translate-y-1/2 items-center gap-0.5 rounded-md bg-kumo-overlay p-0.5 shadow-sm ring-1 ring-kumo-line group-hover:flex"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {folderActions(t.folder).map((a) => (
+          <GhostIcon key={a.label} label={a.label} icon={a.icon} onClick={() => onAction(a, [t.id])} />
+        ))}
+        {t.folder !== "spam" && t.folder !== "trash" && t.unread ? (
+          <GhostIcon label="Mark read" icon={<CheckIcon size={14} />} onClick={() => run({ ids: [t.id], action: "read" }, "Marked read")} />
+        ) : null}
       </div>
     </div>
   );
@@ -186,23 +139,19 @@ function ThreadRow({
 
 export function ListSkeleton({ n = 8 }: { n?: number }) {
   return (
-    <div className="px-3 py-2 space-y-3">
+    <div className="space-y-3 px-3 py-2">
       {Array.from({ length: n }).map((_, i) => (
-        <div key={i} className="flex gap-3 items-start">
-          <Skeleton className="size-[18px] rounded-[4px] mt-1" />
+        <div key={i} className="flex items-start gap-3">
+          <SkeletonLine className="mt-1 size-[18px] rounded-[4px]" />
           <div className="flex-1 space-y-1.5">
-            <Skeleton className="h-3 w-2/3" />
-            <Skeleton className="h-3 w-full" />
-            <Skeleton className="h-3 w-1/2" />
+            <SkeletonLine className="h-3 w-2/3" />
+            <SkeletonLine className="h-3 w-full" />
+            <SkeletonLine className="h-3 w-1/2" />
           </div>
         </div>
       ))}
     </div>
   );
-}
-
-function EmptyList({ children }: { children: React.ReactNode }) {
-  return <div className="flex-1 flex items-center justify-center p-8 text-sm text-muted-foreground text-center">{children}</div>;
 }
 
 export function ThreadListBody({
@@ -225,19 +174,22 @@ export function ThreadListBody({
   /** False while a conversation owns the keyboard (a thread is open). */
   keysEnabled?: boolean;
   infinite?: { hasMore: boolean; fetchMore: () => void; fetching: boolean };
-  empty: React.ReactNode;
+  empty: string;
 }) {
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [cursor, setCursor] = useState<number | null>(null);
-  const [confirmIds, setConfirmIds] = useState<string[] | null>(null);
+  const [doomed, setDoomed] = useState<string[] | null>(null);
   const me = useMe();
   const mine = useMemo(() => new Set((me.data?.mailboxes ?? []).map((m) => m.email.toLowerCase())), [me.data]);
-  const fire = useActionToast();
+  const { run } = useThreadActions();
   const sentinel = useRef<HTMLDivElement>(null);
   const loc = useLocation();
   const nav = useNavigate();
 
-  useEffect(() => { setChecked(new Set()); setCursor(null); }, [loc.pathname, loc.search]);
+  useEffect(() => {
+    setChecked(new Set());
+    setCursor(null);
+  }, [loc.pathname, loc.search]);
 
   useEffect(() => {
     if (!infinite?.hasMore || !sentinel.current) return;
@@ -248,7 +200,6 @@ export function ThreadListBody({
   }, [infinite]);
 
   const all = useMemo(() => [...important, ...threads], [important, threads]);
-  const byId = useMemo(() => new Map(all.map((t) => [t.id, t])), [all]);
   const ids = all.map((t) => t.id);
   const allChecked = ids.length > 0 && ids.every((id) => checked.has(id));
   const cur = cursor != null ? all[cursor] : undefined;
@@ -261,7 +212,7 @@ export function ThreadListBody({
     document.querySelector(`[data-thread-id="${cur.id}"]`)?.scrollIntoView({ block: "nearest" });
   }, [cur?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const one = (t: ThreadSummary, a: ThreadAction, msg: string) => fire({ ...a, ids: [t.id] }, msg);
+  const perform = (a: ActionDef, ids: string[]) => (a === ACTIONS.delete ? setDoomed(ids) : run({ ...a.action, ids }, a.toast));
 
   useKeys(
     {
@@ -269,24 +220,31 @@ export function ThreadListBody({
       k: () => setCursor((c) => Math.max((c ?? all.length) - 1, 0)),
       Enter: () => cur && nav(`/${folder}/t/${cur.id}${loc.search}`),
       o: () => cur && nav(`/${folder}/t/${cur.id}${loc.search}`),
-      x: () => cur && setChecked((s) => { const n = new Set(s); n.has(cur.id) ? n.delete(cur.id) : n.add(cur.id); return n; }),
-      e: () => cur && one(cur, { ids: [cur.id], action: "move", folder: "archive" }, "Archived"),
-      "#": () => cur && one(cur, { ids: [cur.id], action: "move", folder: "trash" }, "Moved to trash"),
-      "!": () => cur && one(cur, { ids: [cur.id], action: "spam" }, "Marked as spam"),
-      u: () => cur && one(cur, { ids: [cur.id], action: cur.unread ? "read" : "unread" }, cur.unread ? "Marked read" : "Marked unread"),
-      s: () => cur && one(cur, { ids: [cur.id], action: "important", on: !cur.important }, cur.important ? "Removed from Needs attention" : "Marked Needs attention"),
-      Escape: () => { setChecked(new Set()); setCursor(null); },
+      x: () =>
+        cur &&
+        setChecked((s) => {
+          const n = new Set(s);
+          n.has(cur.id) ? n.delete(cur.id) : n.add(cur.id);
+          return n;
+        }),
+      e: () => cur && perform(ACTIONS.archive, [cur.id]),
+      "#": () => cur && perform(ACTIONS.trash, [cur.id]),
+      "!": () => cur && perform(ACTIONS.spam, [cur.id]),
+      u: () => cur && run({ ids: [cur.id], action: cur.unread ? "read" : "unread" }, cur.unread ? "Marked read" : "Marked unread"),
+      s: () => cur && run({ ids: [cur.id], action: "important", on: !cur.important }, cur.important ? "Removed from Needs attention" : "Marked Needs attention"),
+      Escape: () => {
+        setChecked(new Set());
+        setCursor(null);
+      },
     },
-    keysEnabled && !threadOpen
+    keysEnabled && !threadOpen,
   );
 
-  const bulk = (a: Omit<ThreadAction, "ids">, msg: string) => {
-    const list = [...checked];
+  const checkedIds = [...checked];
+  const bulk = (action: Omit<ThreadAction, "ids">, message: string) => {
     setChecked(new Set());
-    fire({ ...a, ids: list }, msg);
+    run({ ...action, ids: checkedIds }, message);
   };
-
-  const bulkBarBtn = "hit p-1.5 rounded hover:bg-accent";
 
   const row = (t: ThreadSummary) => (
     <ThreadRow
@@ -297,7 +255,7 @@ export function ThreadListBody({
       folder={folder}
       selected={activeId === t.id || cur?.id === t.id}
       checked={checked.has(t.id)}
-      onDelete={(t) => setConfirmIds([t.id])}
+      onAction={perform}
       mine={mine}
       onCheck={(id, on) =>
         setChecked((s) => {
@@ -309,103 +267,63 @@ export function ThreadListBody({
     />
   );
 
-  const checkedFolders = useMemo(() => new Set([...checked].map((id) => byId.get(id)?.folder ?? folder)), [checked, byId, folder]);
-  const onlyTrash = checked.size > 0 && [...checkedFolders].every((f) => f === "trash");
-  const onlySpam = checked.size > 0 && [...checkedFolders].every((f) => f === "spam");
+  const checkedFolders = new Set(all.filter((t) => checked.has(t.id)).map((t) => t.folder));
+  const bulkActions = folderActions(checkedFolders.size === 1 ? [...checkedFolders][0]! : "inbox");
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col relative">
+    <div className="relative flex min-h-0 flex-1 flex-col">
       <div className="flex-1 overflow-y-auto">
         {important.length > 0 && (
           <>
-            <div className="px-3 pt-3 pb-1 text-xs font-medium text-muted-foreground">Needs attention</div>
+            <div className="px-3 pt-3 pb-1 text-xs font-medium text-kumo-subtle">Needs attention</div>
             {important.map(row)}
-            <div className="px-3 pt-3 pb-1 text-xs font-medium text-muted-foreground">Everything else</div>
+            <div className="px-3 pt-3 pb-1 text-xs font-medium text-kumo-subtle">Everything else</div>
           </>
         )}
         {threads.map(row)}
-        {!important.length && !threads.length && <EmptyList>{empty}</EmptyList>}
+        {!important.length && !threads.length && (
+          <div className="flex flex-1 items-center justify-center p-8">
+            <Empty size="sm" title={empty} />
+          </div>
+        )}
         {infinite?.hasMore && <div ref={sentinel} className="h-8" />}
         {infinite?.fetching && <ListSkeleton n={3} />}
       </div>
       {checked.size > 0 && (
-        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-lg bg-popover ring-1 ring-border shadow-md px-2 py-1.5" role="toolbar" aria-label="Selected conversations">
-          <span className="text-xs text-muted-foreground px-1 tnum">{checked.size}</span>
-          {onlySpam ? (
-            <>
-              <button className={bulkBarBtn} aria-label="Not spam" title="Not spam" onClick={() => bulk({ action: "not_spam" }, "Moved to inbox — sender allowed")}>
-                <InboxIcon className="size-4" />
-              </button>
-              <button className={bulkBarBtn} aria-label="Delete permanently" title="Delete permanently" onClick={() => setConfirmIds([...checked])}>
-                <Trash2 className="size-4" />
-              </button>
-            </>
-          ) : onlyTrash ? (
-            <>
-              <button className={bulkBarBtn} aria-label="Move to inbox" title="Move to inbox" onClick={() => bulk({ action: "move", folder: "inbox" }, "Moved to inbox")}>
-                <InboxIcon className="size-4" />
-              </button>
-              <button className={bulkBarBtn} aria-label="Delete permanently" title="Delete permanently" onClick={() => setConfirmIds([...checked])}>
-                <Trash2 className="size-4" />
-              </button>
-            </>
-          ) : (
-            <>
-              <button className={bulkBarBtn} aria-label="Archive" title="Archive" onClick={() => bulk({ action: "move", folder: "archive" }, "Archived")}>
-                <Archive className="size-4" />
-              </button>
-              <button className={bulkBarBtn} aria-label="Move to trash" title="Move to trash" onClick={() => bulk({ action: "move", folder: "trash" }, "Moved to trash")}>
-                <Trash2 className="size-4" />
-              </button>
-              <button className={bulkBarBtn} aria-label="Mark as spam" title="Mark as spam" onClick={() => bulk({ action: "spam" }, "Marked as spam")}>
-                <Flag className="size-4" />
-              </button>
-            </>
-          )}
-          <Popover
-            trigger={({ open }) => (
-              <button className={cn(bulkBarBtn, open && "bg-accent")} aria-label="Label" title="Label">
-                <Tag className="size-4" />
-              </button>
-            )}
-          >
-            {(close) => (
-              <Menu>
-                <MenuLabel>Label</MenuLabel>
-                <MenuItem onClick={() => { bulk({ action: "label", label_id: null }, "Label removed"); close(); }}>None</MenuItem>
+        <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-lg bg-kumo-overlay px-2 py-1.5 shadow-md ring-1 ring-kumo-line" role="toolbar" aria-label="Selected conversations">
+          <span className="px-1 text-xs text-kumo-subtle tabular-nums">{checked.size}</span>
+          {bulkActions.map((a) => (
+            <GhostIcon key={a.label} label={a.label} icon={a.icon} onClick={() => perform(a, checkedIds)} />
+          ))}
+          <DropdownMenu>
+            <DropdownMenu.Trigger render={<Button variant="ghost" size="sm" shape="square" aria-label="Label" icon={<TagIcon />} />} />
+            <DropdownMenu.Content>
+              <DropdownMenu.RadioGroup value="" onValueChange={(v) => bulk({ action: "label", label_id: v || null }, "Label changed")}>
+                <DropdownMenu.Label>Label</DropdownMenu.Label>
+                <DropdownMenu.RadioItem value="">None</DropdownMenu.RadioItem>
                 {labels.map((l) => (
-                  <MenuItem key={l.id} onClick={() => { bulk({ action: "label", label_id: l.id }, `Labelled ${l.name}`); close(); }}>{l.name}</MenuItem>
+                  <DropdownMenu.RadioItem key={l.id} value={l.id}>
+                    {l.name}
+                  </DropdownMenu.RadioItem>
                 ))}
-              </Menu>
-            )}
-          </Popover>
-          <button className={bulkBarBtn} aria-label="Mark read" title="Mark read" onClick={() => bulk({ action: "read" }, "Marked read")}>
-            <CheckCheck className="size-4" />
-          </button>
-          <button className={bulkBarBtn} aria-label="Mark unread" title="Mark unread" onClick={() => bulk({ action: "unread" }, "Marked unread")}>
-            <MailOpen className="size-4" />
-          </button>
-          <button
-            className={bulkBarBtn}
-            aria-label={allChecked ? "Clear selection" : "Select all"}
-            title={allChecked ? "Clear selection" : "Select all"}
-            onClick={() => setChecked(allChecked ? new Set() : new Set(ids))}
-          >
-            <Check className="size-4" />
-          </button>
-          <button className={bulkBarBtn} aria-label="Close selection" onClick={() => setChecked(new Set())}>
-            <X className="size-4" />
-          </button>
+              </DropdownMenu.RadioGroup>
+            </DropdownMenu.Content>
+          </DropdownMenu>
+          <GhostIcon label="Mark read" icon={<ChecksIcon />} onClick={() => bulk({ action: "read" }, "Marked read")} />
+          <GhostIcon label="Mark unread" icon={<EnvelopeOpenIcon />} onClick={() => bulk({ action: "unread" }, "Marked unread")} />
+          <GhostIcon label={allChecked ? "Clear selection" : "Select all"} icon={<CheckIcon />} onClick={() => setChecked(allChecked ? new Set() : new Set(ids))} />
+          <GhostIcon label="Close selection" icon={<XIcon />} onClick={() => setChecked(new Set())} />
         </div>
       )}
       <Confirm
-        open={!!confirmIds}
-        onClose={() => setConfirmIds(null)}
-        onConfirm={() => { const ids = confirmIds!; setChecked(new Set()); fire({ ids, action: "delete" }, "Deleted"); }}
-        title={confirmIds && confirmIds.length > 1 ? `Delete ${confirmIds.length} conversations permanently?` : "Delete permanently?"}
-        body="This removes the mail and its attachments for good."
-        confirmLabel="Delete"
-      />
+        open={!!doomed}
+        onClose={() => setDoomed(null)}
+        onConfirm={() => run({ ids: doomed!, action: "delete" }, ACTIONS.delete.toast)}
+        title={doomed && doomed.length > 1 ? `Delete ${doomed.length} conversations permanently?` : "Delete permanently?"}
+        action="Delete"
+      >
+        The mail and its attachments are gone for good.
+      </Confirm>
     </div>
   );
 }

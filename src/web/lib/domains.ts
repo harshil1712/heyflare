@@ -9,22 +9,8 @@ export interface DomainGroup {
   mailboxes: Mailbox[];
 }
 
-/** Group mailboxes under their domain (in creation order); domainless mailboxes go last. */
 export function groupMailboxes(domains: { id: string; name: string }[], mailboxes: Mailbox[]): DomainGroup[] {
-  const byDomain = new Map<string, Mailbox[]>();
-  for (const m of mailboxes) {
-    const k = m.domain_id ?? "";
-    byDomain.set(k, [...(byDomain.get(k) ?? []), m]);
-  }
-  const out: DomainGroup[] = domains.map((d) => ({ id: d.id, name: d.name, mailboxes: byDomain.get(d.id) ?? [] }));
-  const loose = byDomain.get("") ?? [];
-  const extra = [...byDomain.keys()].filter((k) => k && !domains.some((d) => d.id === k));
-  for (const k of extra) {
-    const mbx = byDomain.get(k) ?? [];
-    if (mbx.length) out.push({ id: k, name: mbx[0]!.email.split("@")[1] ?? "Other", mailboxes: mbx });
-  }
-  if (loose.length) out.push({ id: "", name: "Other", mailboxes: loose });
-  return out;
+  return domains.map((d) => ({ ...d, mailboxes: mailboxes.filter((m) => m.domain_id === d.id) }));
 }
 
 export function domainName(groups: DomainGroup[], domainId: string | null | undefined): string {

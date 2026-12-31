@@ -95,7 +95,7 @@ async function configureWithCloudflare(env: Env, d: DomainRow, opts: { takeOverC
         const note = `The catch-all for ${d.name} goes to ${catchAllTargetLabel(rule)} — confirm takeover to point it at ${name}, or add addresses with their own rules.`;
         d.status = delivers ? "active" : "pending";
         d.error = delivers ? null : `Email Routing is on, but ${note.charAt(0).toLowerCase()}${note.slice(1)}`;
-        if (delivers) notice = note;
+        notice = note;
         noted = true;
       } else {
         rule = await setCatchAllToWorker(env, zone.id, name);

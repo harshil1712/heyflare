@@ -18,8 +18,8 @@ export function useKeys(map: KeyMap, enabled = true) {
     if (!enabled) return;
     const fn = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      // All shortcuts pause while a dialog, sheet or popover is open.
-      if (document.querySelector('[role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper] > *')) return;
+      // Shortcuts pause while a dialog, menu or list is open. Toasts are dialogs too, but not modal.
+      if (document.querySelector('[role="dialog"]:not([aria-modal="false"]), [role="alertdialog"], [role="menu"], [role="listbox"]')) return;
       if (isTyping(e) && e.key !== "Escape") return;
       const el = e.target as HTMLElement | null;
       // Don't swallow Enter/Space that a focused button or link needs for its own activation.

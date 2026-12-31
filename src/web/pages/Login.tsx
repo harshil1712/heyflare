@@ -1,13 +1,9 @@
 import { useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { Loader2 } from "lucide-react";
-import { api } from "../api";
-import { useMe } from "../api";
+import { Button, Input } from "@cloudflare/kumo";
+import { api, useMe } from "../api";
 import { AuthLayout } from "./AuthLayout";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 
 export default function Login() {
   const [email, setEmail] = useState("");
@@ -73,31 +69,26 @@ export default function Login() {
     return (
       <AuthLayout title="Two-factor code" subtitle={recoveryMode ? "Enter one of your recovery codes." : "Enter the 6-digit code from your authenticator app."}>
         <form onSubmit={submitCode} className="space-y-4">
-          <div className="grid gap-1.5">
-            <Label htmlFor="code">{recoveryMode ? "Recovery code" : "Code"}</Label>
-            <Input
-              id="code"
-              inputMode={recoveryMode ? "text" : "numeric"}
-              autoComplete="one-time-code"
-              placeholder={recoveryMode ? "xxxx-xxxx" : "123456"}
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-              required
-              autoFocus
-              aria-invalid={!!err}
-              className={recoveryMode ? "font-mono" : "text-[18px] tracking-[0.3em] font-mono"}
-            />
-            {err && <div className="text-xs text-foreground">{err}</div>}
-          </div>
-          <Button type="submit" className="w-full" disabled={busy || !code.trim()}>
-            {busy && <Loader2 className="animate-spin" />}
+          <Input
+            label={recoveryMode ? "Recovery code" : "Code"}
+            inputMode={recoveryMode ? "text" : "numeric"}
+            autoComplete="one-time-code"
+            placeholder={recoveryMode ? "xxxx-xxxx" : "123456"}
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            required
+            autoFocus
+            error={err || undefined}
+            className={recoveryMode ? "font-mono" : "font-mono text-[18px]"}
+          />
+          <Button type="submit" variant="primary" className="w-full" loading={busy} disabled={!code.trim()}>
             Continue
           </Button>
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <button type="button" className="hover:text-foreground underline underline-offset-2" onClick={() => { setRecoveryMode((v) => !v); setCode(""); setErr(""); }}>
+          <div className="flex items-center justify-between text-xs text-kumo-subtle">
+            <button type="button" className="hover:text-kumo-default underline underline-offset-2" onClick={() => { setRecoveryMode((v) => !v); setCode(""); setErr(""); }}>
               {recoveryMode ? "Use authenticator code" : "Use a recovery code"}
             </button>
-            <button type="button" className="hover:text-foreground" onClick={() => { setTicket(null); setCode(""); setErr(""); }}>
+            <button type="button" className="hover:text-kumo-default" onClick={() => { setTicket(null); setCode(""); setErr(""); }}>
               ← Back
             </button>
           </div>
@@ -109,17 +100,9 @@ export default function Login() {
   return (
     <AuthLayout title="Log in" subtitle="Welcome back.">
       <form onSubmit={submit} className="space-y-4">
-        <div className="grid gap-1.5">
-          <Label htmlFor="email">Email</Label>
-          <Input id="email" type="email" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus autoComplete="email" />
-        </div>
-        <div className="grid gap-1.5">
-          <Label htmlFor="password">Password</Label>
-          <Input id="password" type="password" placeholder="••••••••" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" aria-invalid={!!err} />
-          {err && <div className="text-xs text-foreground">{err}</div>}
-        </div>
-        <Button type="submit" className="w-full" disabled={busy}>
-          {busy && <Loader2 className="animate-spin" />}
+        <Input label="Email" type="email" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus autoComplete="email" />
+        <Input label="Password" type="password" placeholder="••••••••" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" error={err || undefined} />
+        <Button type="submit" variant="primary" className="w-full" loading={busy}>
           Continue
         </Button>
       </form>
