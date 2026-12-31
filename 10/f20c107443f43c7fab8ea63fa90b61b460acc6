@@ -1,0 +1,21 @@
+AGENTS.md
+  s_d946482b413868::t_0d9fb2e2c3c828 12-15
+package.json
+  s_d946482b413868::t_6bd43b32b345fd 13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "10f20c107443f43c7fab8ea63fa90b61b460acc6",
+  "prompts": {},
+  "sessions": {
+    "s_d946482b413868": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "sweet-marmoset",
+        "model": "unknown"
+      },
+      "human_author": "Harshil Agrawal <git@harshil.dev>"
+    }
+  }
+}
