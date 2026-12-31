@@ -1,0 +1,68 @@
+src/worker/inbound.ts
+  s_d946482b413868::t_ed02a7d755b903 29
+  s_31dd02b5e01404::t_ae505aca980690 23
+test/helpers.ts
+  s_d946482b413868::t_cef6ab09c8abc3 81
+  s_d946482b413868::t_d9458ee29781c0 102-103
+  s_d946482b413868::t_bd91e73e208d0a 188-189
+  s_d946482b413868::t_0838e58ade1b82 89-90,92
+src/worker/db.ts
+  s_d946482b413868::t_87f22d78bca78a 193,195
+  s_d946482b413868::t_157eb22f9490a7 168,170
+  s_59b6344a7544ac::t_2122c1541e8fcc 159,177,187
+src/worker/send.ts
+  s_d946482b413868::t_790047e3c78649 210
+test/cron.test.ts
+  s_d946482b413868::t_c5a2b7a73f81af 55,62
+src/worker/auth.ts
+  s_d946482b413868::t_8cd6516b2b79b4 95
+  s_31dd02b5e01404::t_8d1bf9a3af9c9c 98
+test/threads.test.ts
+  s_d946482b413868::t_166ebfc863e145 84-85,88,90-91
+src/worker/env.ts
+  s_d946482b413868::t_fb2e2c760ea36e 33
+src/worker/routes/mailboxes.ts
+  s_d946482b413868::t_a71623cdaafcd2 11
+src/worker/routes/domains.ts
+  s_d946482b413868::t_81432f6ada678f 204-205
+  s_d946482b413868::t_8122c55ff17e45 33
+  s_d946482b413868::t_5942610001d6fc 171
+src/worker/blobs.ts
+  s_d946482b413868::t_0148d1b94056fd 73
+src/worker/push.ts
+  s_d946482b413868::t_ddcdff90a308e3 77
+src/worker/routes/mail.ts
+  s_d946482b413868::t_ad607fb466c7b6 165,326
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "057ce80c21d65b0c73deea6e25254b74602f1ce2",
+  "prompts": {},
+  "sessions": {
+    "s_31dd02b5e01404": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "funny-creek",
+        "model": "unknown"
+      },
+      "human_author": "Harshil Agrawal <git@harshil.dev>"
+    },
+    "s_59b6344a7544ac": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "platinum-quicksand",
+        "model": "unknown"
+      },
+      "human_author": "Harshil Agrawal <git@harshil.dev>"
+    },
+    "s_d946482b413868": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "sweet-marmoset",
+        "model": "unknown"
+      },
+      "human_author": "Harshil Agrawal <git@harshil.dev>"
+    }
+  }
+}
