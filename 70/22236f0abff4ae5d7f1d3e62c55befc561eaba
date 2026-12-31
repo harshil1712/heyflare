@@ -1,0 +1,69 @@
+src/web/pages/DraftsPage.tsx
+  s_d946482b413868::t_5fef15574c7a8b 25-28
+src/web/pages/Login.tsx
+  s_d946482b413868::t_35f658b718154f 57-58
+  s_d946482b413868::t_c2de720280d4f4 5
+  s_d946482b413868::t_84bb0669a3029e 83,104
+src/worker/routes/mail.ts
+  s_d946482b413868::t_63fe866471133e 271-272
+test/contacts.test.ts
+  s_d946482b413868::t_ceea5d736b328c 1-40
+src/web/pages/settings/Domains.tsx
+  s_d946482b413868::t_5c6f6985af5246 165
+  s_d946482b413868::t_bde49aa6683162 5,128,138,153-156
+src/web/lib/send.ts
+  s_d946482b413868::t_0ce05b5a7d0287 44,46-47
+  s_d946482b413868::t_20abdaecfbc57f 5,16-17,20-24,28,37,48,52,54,59-60
+src/web/pages/ThreadPage.tsx
+  s_d946482b413868::t_f733cd37585bfc 206-209
+src/worker/index.ts
+  s_d946482b413868::t_07961e511ac2b4 30
+src/web/components/Composer.tsx
+  s_d946482b413868::t_c6c7beec42d267 302
+  s_d946482b413868::t_086cfd1109d1aa 290
+src/worker/routes/compose.ts
+  s_d946482b413868::t_b83acb934aa8c1 162-164
+  s_d946482b413868::t_8ebd0d2cf42712 248
+src/worker/routes/contacts.ts
+  s_d946482b413868::t_60780f2671eb0a 4,10-11,19,23-24,26,28-29
+public/sw.js
+  s_d946482b413868::t_212343973b0da9 22,25,50,68
+src/web/components/HtmlBody.tsx
+  s_d946482b413868::t_54aa79bc8a5a72 129
+src/web/components/ThreadList.tsx
+  s_d946482b413868::t_f71cdaa2ac45dc 12,117,215-219,325
+src/web/lib/toast.ts
+  s_d946482b413868::t_e7ee869c5801b8 12,19
+src/web/pages/AuthLayout.tsx
+  s_d946482b413868::t_c4a7cfe2e3e145 16,19
+src/web/pages/SearchPage.tsx
+  s_d946482b413868::t_341850eaa22be6 4,34-38
+src/web/pages/Setup.tsx
+  s_d946482b413868::t_2d3216c3f040c3 46
+src/web/pages/settings/Account.tsx
+  s_d946482b413868::t_cefb816597098b 4,52-53,121
+src/worker/routes/auth.ts
+  s_d946482b413868::t_7b623db8b31b8f 64-65,130-131
+src/worker/routes/me.ts
+  s_d946482b413868::t_8dadf32cd83ac2 1,4,45,67,73,82,95,107
+test/drafts.test.ts
+  s_d946482b413868::t_5896a804525810 311-334
+test/helpers.ts
+  s_d946482b413868::t_3ebad848017e6f 73-74
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7022236f0abff4ae5d7f1d3e62c55befc561eaba",
+  "prompts": {},
+  "sessions": {
+    "s_d946482b413868": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "sweet-marmoset",
+        "model": "unknown"
+      },
+      "human_author": "Harshil Agrawal <git@harshil.dev>"
+    }
+  }
+}
