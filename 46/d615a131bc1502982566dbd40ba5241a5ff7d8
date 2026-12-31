@@ -1,0 +1,32 @@
+src/worker/migrations.ts
+  s_d946482b413868::t_0f32152551e289 62
+  s_d946482b413868::t_0712a0474444ee 32
+migrations/0028_drop_unused_columns.sql
+  s_d946482b413868::t_8594e83c0b7f91 1-48
+test/migration-0027.test.ts
+  s_d946482b413868::t_436177637dcb46 160-189
+  s_d946482b413868::t_9fb03a2967319d 13
+  s_d946482b413868::t_d88d649bc83ff8 143-144
+  s_d946482b413868::t_21584f3e47a383 8
+  s_d946482b413868::t_266f49aef111e2 190-192
+AGENTS.md
+  s_d946482b413868::t_a39a97871532a3 24-25
+test/setup.ts
+  s_d946482b413868::t_04d08bc84bda41 6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "46d615a131bc1502982566dbd40ba5241a5ff7d8",
+  "prompts": {},
+  "sessions": {
+    "s_d946482b413868": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "sweet-marmoset",
+        "model": "unknown"
+      },
+      "human_author": "Harshil Agrawal <git@harshil.dev>"
+    }
+  }
+}
