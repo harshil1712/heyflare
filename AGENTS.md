@@ -9,6 +9,10 @@ A one-owner webmail app for custom domains: one Worker (Hono, D1, R2, Workers AI
 - `npm run build`: build the web app into `dist/`
 - Local app: `npm run build`, then `npx wrangler dev -c wrangler.local.jsonc --port 8787`. The README shows how to deliver a test email.
 
+## Deploying
+
+Pushing to `main` deploys to production through Workers Builds, which runs `npm run build`, then `npm run db:migrate && npx wrangler deploy`. Nothing in the repo refers to `db:migrate`, but the build needs it.
+
 ## UI
 
 - Cloudflare Kumo (`@cloudflare/kumo`) and Phosphor icons only. No other component library.

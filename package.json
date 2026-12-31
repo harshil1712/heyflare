@@ -10,6 +10,7 @@
     "check": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit",
     "test": "node scripts/ensure-dist.mjs && vitest run",
     "deploy": "npm run build && wrangler deploy",
+    "db:migrate": "wrangler d1 migrations apply heyflare-db --remote",
     "vapid": "node scripts/gen-vapid.mjs"
   },
   "dependencies": {
