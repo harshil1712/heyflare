@@ -366,7 +366,7 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
         <LayerDialog.Body>
           <div
             ref={root}
-            className="flex flex-col gap-3"
+            className="flex w-0 min-w-full flex-col gap-3 [&_.grid]:grid-cols-1"
             onKeyDown={(e) => {
               if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || sending || aiRunning) return;
               e.preventDefault();
@@ -386,10 +386,10 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
             }}
           >
             {/* A reply has to come from the address that got the message. */}
-            <Select label="From" disabled={isReply} value={fields.mailboxId} onValueChange={(id) => id && pickFrom(id)} items={Object.fromEntries(mailboxes.map((m) => [m.id, m.email]))} />
+            <Select label="From" disabled={isReply} className="max-w-full" value={fields.mailboxId} onValueChange={(id) => id && pickFrom(id)} items={Object.fromEntries(mailboxes.map((m) => [m.id, m.email]))} />
             <div className="relative">
               <Recipients label="To" value={fields.to} onChange={(to) => edit({ to })} inputRef={toInput} />
-              {!showCc && <Button variant="ghost" size="xs" className="absolute top-0 right-0" onClick={() => setShowCc(true)}>Cc/Bcc</Button>}
+              {!showCc && <Button variant="ghost" size="xs" className="absolute top-0 right-0 pointer-coarse:-top-2" onClick={() => setShowCc(true)}>Cc/Bcc</Button>}
             </div>
             {showCc && (
               <>
@@ -473,7 +473,7 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
               </ul>
             )}
 
-            <div className="flex items-center gap-0.5">
+            <div role="toolbar" aria-label="Message actions" className="sticky bottom-0 -mx-4 flex items-center gap-0.5 bg-kumo-base px-4 pb-1">
               <div className="hidden items-center gap-0.5 sm:flex">
                 {FORMATS.map((f) => (
                   // Keep the text selected while the button is pressed.

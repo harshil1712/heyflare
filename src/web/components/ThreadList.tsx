@@ -83,7 +83,7 @@ function ThreadRow({
     <div
       data-thread-id={t.id}
       className={cn(
-        "group relative flex min-h-11 cursor-pointer items-start gap-3 border-b border-kumo-line px-3 py-2.5",
+        "group relative flex min-h-11 cursor-pointer items-start gap-3 border-b border-kumo-line px-3 py-2.5 pointer-coarse:select-none",
         selected || checked ? "bg-kumo-tint" : "bg-kumo-base hover:bg-kumo-tint",
       )}
       onClick={() => {
@@ -115,7 +115,7 @@ function ThreadRow({
             {senderLabel(t, mine, folder, mailboxEmail)}
             {t.message_count > 1 && <span className="font-normal text-kumo-subtle"> {t.message_count}</span>}
           </span>
-          {label && <Badge variant="outline" className="max-w-20 shrink-0 truncate">{label.name}</Badge>}
+          {label && <Badge variant="outline" className="max-w-20 shrink-0"><span className="min-w-0 truncate">{label.name}</span></Badge>}
           {t.has_attachments && <PaperclipIcon className="size-3 shrink-0 self-center text-kumo-subtle" />}
           <span className="shrink-0 text-xs text-kumo-subtle tabular-nums">{fmtTime(t.last_message_at)}</span>
         </div>
@@ -290,7 +290,7 @@ export function ThreadListBody({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <div className="flex-1 overflow-y-auto">
+      <div className="flex-1 overflow-y-auto max-lg:pb-20">
         {important.length > 0 && (
           <>
             <div className="px-3 pt-3 pb-1 text-xs font-medium text-kumo-subtle">Needs attention</div>
@@ -308,7 +308,8 @@ export function ThreadListBody({
         {infinite?.fetching && <ListSkeleton n={3} />}
       </div>
       {checked.size > 0 && (
-        <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-lg bg-kumo-overlay px-2 py-1.5 shadow-md ring-1 ring-kumo-line" role="toolbar" aria-label="Selected conversations">
+        <div className="absolute bottom-3 left-1/2 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-0 overflow-x-auto rounded-lg bg-kumo-overlay px-2 py-1.5 shadow-md ring-1 ring-kumo-line sm:gap-1" role="toolbar" aria-label="Selected conversations">
+          <GhostIcon label="Close selection" icon={<XIcon />} onClick={() => setChecked(new Set())} />
           <span className="px-1 text-xs text-kumo-subtle tabular-nums">{checked.size}</span>
           {bulkActions.map((a) => (
             <GhostIcon key={a.label} label={a.label} icon={a.icon} onClick={() => perform(a, checkedIds)} />
@@ -330,7 +331,6 @@ export function ThreadListBody({
           <GhostIcon label="Mark read" icon={<ChecksIcon />} onClick={() => bulk({ action: "read" }, "Marked read")} />
           <GhostIcon label="Mark unread" icon={<EnvelopeOpenIcon />} onClick={() => bulk({ action: "unread" }, "Marked unread")} />
           <GhostIcon label={allChecked ? "Clear selection" : "Select all"} icon={<CheckIcon />} onClick={() => setChecked(allChecked ? new Set() : new Set(ids))} />
-          <GhostIcon label="Close selection" icon={<XIcon />} onClick={() => setChecked(new Set())} />
         </div>
       )}
       <Confirm

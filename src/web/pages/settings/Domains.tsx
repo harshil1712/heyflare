@@ -68,7 +68,7 @@ export default function DomainsTab() {
     <>
       <Section title="Add a domain" hint="The domain must be on Cloudflare (full setup) so Email Routing can deliver to this app.">
         <div className="flex max-w-md gap-2">
-          <Input aria-label="Domain name" placeholder="example.com" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void add()} />
+          <Input aria-label="Domain name" className="min-w-0" placeholder="example.com" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void add()} />
           <Button variant="primary" loading={adding} disabled={!name.trim()} onClick={() => void add()}>Add domain</Button>
         </div>
       </Section>
@@ -150,17 +150,17 @@ function DomainCard({ d, index, onVerify, onDelete, onAddMailbox, refresh }: {
             ))}
           </div>
           <div className="mt-2 flex max-w-md flex-wrap gap-2">
-            <InputGroup size="sm" className="min-w-0 max-w-56">
+            <InputGroup className="min-w-0 max-w-56">
               <InputGroup.Input aria-label="Address" placeholder="name" value={local} onChange={(e) => setLocal(e.target.value)} />
-              <InputGroup.Addon align="end">@{d.name}</InputGroup.Addon>
+              <InputGroup.Addon align="end" className="max-w-2/3 shrink-0"><span className="min-w-0 truncate">@{d.name}</span></InputGroup.Addon>
             </InputGroup>
-            <Input aria-label="Display name" size="sm" className="w-36" placeholder="Display name" value={dn} onChange={(e) => setDn(e.target.value)} />
-            <Button variant="outline" size="sm" disabled={!local.trim()} onClick={async () => { if (await onAddMailbox(d, local.trim(), dn)) { setLocal(""); setDn(""); } }}>Add</Button>
+            <Input aria-label="Display name" className="w-36" placeholder="Display name" value={dn} onChange={(e) => setDn(e.target.value)} />
+            <Button variant="outline" disabled={!local.trim()} onClick={async () => { if (await onAddMailbox(d, local.trim(), dn)) { setLocal(""); setDn(""); } }}>Add</Button>
           </div>
         </div>
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="text-kumo-subtle">Mail to any other address:</span>
-          <Select size="sm" className="w-56" value={d.catch_all_account_id ?? "reject"} onValueChange={(v) => setCatchAll(v ?? "reject")} items={catchAllItems} />
+          <Select className="w-56 max-w-full" value={d.catch_all_account_id ?? "reject"} onValueChange={(v) => setCatchAll(v ?? "reject")} items={catchAllItems} />
         </div>
       </LayerCard.Primary>
 

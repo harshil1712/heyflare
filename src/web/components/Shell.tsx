@@ -223,7 +223,7 @@ export function Shell() {
   useEffect(() => void syncAppBadge(inbox ?? 0), [inbox]);
 
   return (
-    <Sidebar.Provider defaultOpen collapsible="offcanvas" mobileBreakpoint={1024} className="flex h-dvh overflow-hidden bg-kumo-base text-kumo-default">
+    <Sidebar.Provider defaultOpen collapsible="offcanvas" mobileBreakpoint={1024} className="flex h-dvh overflow-hidden bg-kumo-base pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] text-kumo-default">
       <Sidebar>
         <SidebarNav groups={groups} />
       </Sidebar>
@@ -251,7 +251,7 @@ function Main() {
   const title = list === "search" ? "Search" : (FOLDER_LINKS.find((f) => f.folder === list || f.path === loc.pathname)?.label ?? "Settings");
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col" inert={isMobile && openMobile}>
+    <main className="group/main flex min-w-0 flex-1 flex-col" inert={isMobile && openMobile}>
       {/* On small screens an open conversation owns the whole viewport — no second app bar. */}
       {!(isMobile && threadId) && (
         <div className="flex h-12 shrink-0 items-center gap-1 border-b border-kumo-line px-2 pt-safe lg:hidden">
@@ -300,7 +300,7 @@ function Main() {
           size="lg"
           icon={<PencilSimpleIcon size={20} />}
           aria-label="Compose"
-          className="fixed right-4 bottom-[calc(1rem+env(safe-area-inset-bottom))] lg:hidden"
+          className="fixed right-[calc(1rem+env(safe-area-inset-right))] bottom-[calc(1rem+env(safe-area-inset-bottom))] group-has-[[role=toolbar]]/main:hidden lg:hidden"
           onClick={() => compose.open({ mailbox_id: filters.mailbox })}
         />
       )}

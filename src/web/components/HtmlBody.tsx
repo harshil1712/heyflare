@@ -60,7 +60,7 @@ function baseStyle(t: ReturnType<typeof readTheme>, ownBg: boolean) {
   const border = ownBg ? "rgba(55,53,47,.12)" : t.border;
   return `
   html{color-scheme:${scheme};}
-  html,body{margin:0;padding:0;background:transparent;}
+  html,body{margin:0;padding:0;background:transparent;-webkit-text-size-adjust:100%;text-size-adjust:100%;}
   body{display:flow-root;font-family:system-ui,-apple-system,sans-serif;font-size:14px;line-height:1.6;color:${fg};word-wrap:break-word;overflow-wrap:anywhere;}
   img{max-width:100% !important;height:auto;}
   table{max-width:100% !important;}
@@ -93,7 +93,13 @@ export function HtmlBody({ html, text, trackers = [] }: { html: string; text?: s
   const resize = useCallback(() => {
     const doc = ref.current?.contentDocument;
     if (!doc?.body) return;
-    const h = Math.max(doc.body.getBoundingClientRect().height, doc.body.offsetHeight, doc.body.scrollHeight);
+    doc.body.style.zoom = "1";
+    // Fixed-width mail (e.g. 640px newsletters) is scaled down to fit instead of being clipped.
+    const fit = doc.documentElement.clientWidth / doc.body.scrollWidth;
+    if (fit < 1) doc.body.style.zoom = String(fit);
+    // Under zoom, Safari reports offsetHeight/scrollHeight unscaled; the rect may be too, so take the smallest scaled estimate.
+    const r = doc.body.getBoundingClientRect().height;
+    const h = fit < 1 ? Math.min(r, doc.body.offsetHeight * fit, doc.body.scrollHeight * fit) : Math.max(r, doc.body.offsetHeight, doc.body.scrollHeight);
     if (h > 0) setHeight(Math.min(Math.ceil(h) + 2, 20000));
   }, []);
 

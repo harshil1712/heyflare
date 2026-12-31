@@ -80,6 +80,13 @@ iframe.email-body {
     min-width: 40px;
     min-height: 40px;
   }
+  button:not([role]):not([aria-label^="Remove"]) {
+    min-width: 36px;
+    min-height: 36px;
+  }
+  [role="combobox"] {
+    min-height: 36px;
+  }
 }
 
 /* The recipient suggestions come from a <datalist>; its arrow looks like a select. */
