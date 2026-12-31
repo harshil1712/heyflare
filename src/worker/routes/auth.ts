@@ -59,11 +59,10 @@ auth.post("/setup", async (c) => {
     password_hash: await hashPassword(password),
     settings_json: "{}",
     created_at: now(),
-    last_login_at: now(),
   };
   await db
-    .prepare(`INSERT INTO users (id, email, name, password_hash, settings_json, created_at, last_login_at) VALUES (?, ?, ?, ?, '{}', ?, ?)`)
-    .bind(user.id, user.email, user.name, user.password_hash, user.created_at, user.last_login_at)
+    .prepare(`INSERT INTO users (id, email, name, password_hash, settings_json, created_at) VALUES (?, ?, ?, ?, '{}', ?)`)
+    .bind(user.id, user.email, user.name, user.password_hash, user.created_at)
     .run();
   // First-run defaults: the starter label set the classifier files into.
   const t = now();
@@ -98,7 +97,6 @@ auth.post("/login", async (c) => {
     return c.json({ mfa_required: true, ticket });
   }
   await clearLoginLimits(db, ip, email);
-  await db.prepare(`UPDATE users SET last_login_at = ? WHERE id = ?`).bind(t, user.id).run();
   await createSession(c, user.id);
   return c.json({ user: toUser(user) });
 });
@@ -129,11 +127,8 @@ auth.post("/login/2fa", async (c) => {
       ok = true;
     }
   }
-  if (!ok) return c.json({ error: "invalid_code", attempts_left: MFA_MAX_ATTEMPTS - ticket.attempts }, 401);
-  await db.batch([
-    db.prepare(`DELETE FROM mfa_tickets WHERE id = ?`).bind(ticket.id),
-    db.prepare(`UPDATE users SET last_login_at = ? WHERE id = ?`).bind(t, user.id),
-  ]);
+  if (!ok) return c.json({ error: "invalid_code" }, 401);
+  await db.prepare(`DELETE FROM mfa_tickets WHERE id = ?`).bind(ticket.id).run();
   await clearLoginLimits(db, clientIp(c), user.email);
   await createSession(c, user.id);
   return c.json({ user: toUser(user) });

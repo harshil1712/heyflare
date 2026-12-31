@@ -287,9 +287,7 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
       if (latest.current.files.some((x) => x.error)) throw new Error("A file didn't upload. Remove it or add it again.");
       const id = await save();
       clearTimeout(autosave.current);
-      const queued = sendDraft(qc, id, { sendAt, undoSeconds: me.data?.user?.settings.undoSendSeconds ?? 10, reopen: (d) => compose.open({ draft: d }) });
-      finish();
-      await queued;
+      await sendDraft(qc, id, { sendAt, undoSeconds: me.data?.user?.settings.undoSendSeconds ?? 10, reopen: (d) => compose.open({ draft: d }), onQueued: finish });
     } catch (e) {
       toast.error(e);
     } finally {
@@ -301,7 +299,7 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
   const later = customTime ? new Date(customTime).getTime() : 0;
 
   return (
-    <LayerDialog.Root open={open} onOpenChange={(o) => !o && void close()} onOpenChangeComplete={(o) => !o && onClose()}>
+    <LayerDialog.Root open={open} onOpenChange={(o) => !o && void close()} onOpenChangeComplete={(o) => !o && onClose()} dismissDisabled={sending}>
       <LayerDialog.Content size="lg" initialFocus={() => (fields.to.length ? body.current : toInput.current)}>
         <LayerDialog.Title>{title}</LayerDialog.Title>
         <LayerDialog.Body>

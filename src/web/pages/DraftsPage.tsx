@@ -22,7 +22,10 @@ export default function DraftsPage() {
 
   const del = (id: string) =>
     api.del(`/api/drafts/${id}`).then(
-      () => qc.invalidateQueries({ queryKey: keys.drafts }),
+      () => {
+        qc.invalidateQueries({ queryKey: keys.drafts });
+        qc.invalidateQueries({ queryKey: keys.counts });
+      },
       (e) => toast.error(e),
     );
 

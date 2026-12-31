@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button, Input } from "@cloudflare/kumo";
-import { api, useMe } from "../api";
+import { api, ApiError, useMe } from "../api";
 import { AuthLayout } from "./AuthLayout";
 
 export default function Login() {
@@ -54,9 +54,8 @@ export default function Login() {
       await api.post("/auth/login/2fa", { ticket, code });
       await finish();
     } catch (ex) {
-      const msg = (ex as Error).message;
-      setErr(/ticket expired/i.test(msg) ? "That took too long. Log in again." : /too many/i.test(msg) ? "Too many attempts. Log in again." : "That code isn't right.");
-      if (/expired|too many/i.test(msg)) {
+      setErr((ex as Error).message);
+      if (ex instanceof ApiError && (ex.code === "mfa_ticket_expired" || ex.code === "mfa_too_many_attempts")) {
         setTicket(null);
         setCode("");
       }
@@ -81,7 +80,7 @@ export default function Login() {
             error={err || undefined}
             className={recoveryMode ? "font-mono" : "font-mono text-[18px]"}
           />
-          <Button type="submit" variant="primary" className="w-full" loading={busy} disabled={!code.trim()}>
+          <Button type="submit" variant="primary" className="w-full justify-center" loading={busy} disabled={!code.trim()}>
             Continue
           </Button>
           <div className="flex items-center justify-between text-xs text-kumo-subtle">
@@ -102,7 +101,7 @@ export default function Login() {
       <form onSubmit={submit} className="space-y-4">
         <Input label="Email" type="email" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus autoComplete="email" />
         <Input label="Password" type="password" placeholder="••••••••" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" error={err || undefined} />
-        <Button type="submit" variant="primary" className="w-full" loading={busy}>
+        <Button type="submit" variant="primary" className="w-full justify-center" loading={busy}>
           Continue
         </Button>
       </form>

@@ -9,7 +9,7 @@ import {
   TagIcon,
   XIcon,
 } from "@phosphor-icons/react";
-import { Button, Checkbox, DropdownMenu, Empty, SkeletonLine, Tooltip, cn } from "@cloudflare/kumo";
+import { Badge, Button, Checkbox, DropdownMenu, Empty, SkeletonLine, Tooltip, cn } from "@cloudflare/kumo";
 import { fmtTime } from "../lib/format";
 import { mailboxDomain, type DomainGroup } from "../lib/domains";
 import { Confirm } from "./Confirm";
@@ -114,7 +114,7 @@ function ThreadRow({
             {senderLabel(t, mine, folder, mailboxEmail)}
             {t.message_count > 1 && <span className="font-normal text-kumo-subtle"> {t.message_count}</span>}
           </span>
-          {label && <span className="max-w-20 shrink-0 truncate rounded border border-kumo-line px-1 text-xs text-kumo-subtle">{label.name}</span>}
+          {label && <Badge variant="outline" className="max-w-20 shrink-0 truncate">{label.name}</Badge>}
           {t.has_attachments && <PaperclipIcon className="size-3 shrink-0 self-center text-kumo-subtle" />}
           <span className="shrink-0 text-xs text-kumo-subtle tabular-nums">{fmtTime(t.last_message_at)}</span>
         </div>
@@ -212,7 +212,11 @@ export function ThreadListBody({
     document.querySelector(`[data-thread-id="${cur.id}"]`)?.scrollIntoView({ block: "nearest" });
   }, [cur?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const perform = (a: ActionDef, ids: string[]) => (a === ACTIONS.delete ? setDoomed(ids) : run({ ...a.action, ids }, a.toast));
+  const runAndDeselect = (a: ActionDef, ids: string[]) => {
+    setChecked((s) => new Set([...s].filter((id) => !ids.includes(id))));
+    run({ ...a.action, ids }, a.toast);
+  };
+  const perform = (a: ActionDef, ids: string[]) => (a === ACTIONS.delete ? setDoomed(ids) : runAndDeselect(a, ids));
 
   useKeys(
     {
@@ -318,7 +322,7 @@ export function ThreadListBody({
       <Confirm
         open={!!doomed}
         onClose={() => setDoomed(null)}
-        onConfirm={() => run({ ids: doomed!, action: "delete" }, ACTIONS.delete.toast)}
+        onConfirm={() => runAndDeselect(ACTIONS.delete, doomed!)}
         title={doomed && doomed.length > 1 ? `Delete ${doomed.length} conversations permanently?` : "Delete permanently?"}
         action="Delete"
       >

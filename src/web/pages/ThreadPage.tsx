@@ -203,7 +203,10 @@ export default function ThreadPage({ id }: { id?: string }) {
     const ccSource = incoming ?? last;
     const others =
       mode === "all"
-        ? [...ccSource.to, ...ccSource.cc].filter((a) => notMe(a) && a.email.toLowerCase() !== (target?.email ?? incoming?.from.email ?? "").toLowerCase())
+        ? [...ccSource.to, ...ccSource.cc].filter((a, i, all) => {
+            const e = a.email.toLowerCase();
+            return notMe(a) && !to.some((t) => t.email.toLowerCase() === e) && all.findIndex((x) => x.email.toLowerCase() === e) === i;
+          })
         : [];
     const who = ccSource.from.name || ccSource.from.email;
     return {

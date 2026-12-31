@@ -159,7 +159,9 @@ compose.patch("/drafts/:id", async (c) => {
 compose.delete("/drafts/:id", async (c) => {
   const row = await ownedRow<DraftRow>(c.env.DB, "drafts", c.req.param("id"), c.get("user").id);
   if (!row) return c.json({ error: "not_found" }, 404);
-  if (row.status === "sending") return c.json({ error: "draft_scheduled" }, 409);
+  // Take it back from its timer first, so a send can't start while it is being deleted.
+  const claimed = await c.env.DB.prepare(`UPDATE drafts SET status = 'draft', send_at = NULL WHERE id = ? AND status <> 'sending'`).bind(row.id).run();
+  if (!claimed.meta.changes) return c.json({ error: "draft_scheduled" }, 409);
   await deleteDraft(c.env, row.id);
   return c.json({ ok: true });
 });
@@ -243,7 +245,7 @@ compose.post("/send", async (c) => {
       await db.prepare(`UPDATE drafts SET status = 'draft', send_at = NULL, error = ?, updated_at = ? WHERE id = ?`).bind(((e as Error).message ?? "schedule failed").slice(0, 500), now(), draft.id).run();
       return c.json({ error: "schedule_failed" }, 502);
     }
-    return c.json({ ok: true, scheduled: true, draft_id: draft.id, send_at: at, mailbox_id: draft.account_id });
+    return c.json({ ok: true, scheduled: true, send_at: at });
   }
 
   const r = await sendScheduledDraft(c.env, draft.id, at);

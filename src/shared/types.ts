@@ -9,7 +9,6 @@ export interface User {
   name: string;
   settings: UserSettings;
   created_at: number;
-  two_factor_enabled?: boolean;
 }
 
 export interface UserSettings {
@@ -56,18 +55,14 @@ export interface ThreadSummary {
   last_from: Address;
   message_count: number;
   last_message_at: number;
-  sent_only: boolean;
 }
 
 export interface Attachment {
   id: string;
-  message_id: string;
-  thread_id: string;
   filename: string;
   mime_type: string;
   size: number;
   is_inline: boolean;
-  created_at: number;
 }
 
 export interface Message {
@@ -76,7 +71,6 @@ export interface Message {
   from: Address;
   to: Address[];
   cc: Address[];
-  bcc: Address[];
   reply_to: string;
   subject: string;
   date: number;
@@ -85,7 +79,6 @@ export interface Message {
   html_body: string; // sanitized-ish (tracker pixels removed). Client must still DOMPurify + sandbox.
   is_from_me: boolean;
   unread: boolean;
-  has_attachments: boolean;
   trackers: string[]; // blocked tracker hostnames
   list_unsubscribe: string;
   attachments: Attachment[];

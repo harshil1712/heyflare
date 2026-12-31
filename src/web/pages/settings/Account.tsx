@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { Button, ClipboardText, Input, LayerDialog, Select, SensitiveInput } from "@cloudflare/kumo";
+import { Button, ClipboardText, Input, LayerDialog, Select } from "@cloudflare/kumo";
 import { api, keys, useMe } from "../../api";
 import type * as T from "@shared/types";
 import { toast } from "../../lib/toast";
@@ -49,8 +49,8 @@ export default function AccountTab() {
       </Section>
       <Section title="Password">
         <div className="grid max-w-sm gap-2">
-          <SensitiveInput aria-label="Current password" placeholder="Current password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} autoComplete="current-password" />
-          <SensitiveInput aria-label="New password" placeholder="New password (8+ characters)" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} autoComplete="new-password" />
+          <Input type="password" aria-label="Current password" placeholder="Current password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} autoComplete="current-password" />
+          <Input type="password" aria-label="New password" placeholder="New password (8+ characters)" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} autoComplete="new-password" />
           <div><Button variant="outline" disabled={pw.next.length < 8 || !pw.current} onClick={() => void savePw()}>Change password</Button></div>
         </div>
       </Section>
@@ -118,7 +118,7 @@ export default function AccountTab() {
           <LayerDialog.Body>
             <div className="grid gap-2">
               {tfaPrompt === "disable" && (
-                <SensitiveInput aria-label="Password" placeholder="Password" value={tfaPw} onChange={(e) => setTfaPw(e.target.value)} autoComplete="current-password" />
+                <Input type="password" aria-label="Password" placeholder="Password" value={tfaPw} onChange={(e) => setTfaPw(e.target.value)} autoComplete="current-password" />
               )}
               <Input aria-label="Code" inputMode="numeric" placeholder="123456" value={tfaCode} onChange={(e) => setTfaCode(e.target.value)} className="font-mono" />
             </div>

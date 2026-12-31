@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams, useLocation } from "react-router-dom";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react";
+import { InputGroup } from "@cloudflare/kumo";
 import { useMe, useSearch } from "../api";
 import { useGroups, useFilters } from "../components/Shell";
 import { ListSkeleton, ThreadListBody } from "../components/ThreadList";
@@ -30,15 +31,11 @@ export default function SearchPage() {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      <div className="flex items-center gap-2 h-12 px-4 border-b border-kumo-line shrink-0">
-        <MagnifyingGlassIcon className="size-4 text-kumo-subtle" />
-        <input
-          ref={input}
-          className="flex-1 min-w-0 bg-transparent outline-none text-base placeholder:text-kumo-subtle"
-          placeholder="Search mail"
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-        />
+      <div className="h-12 px-4 border-b border-kumo-line shrink-0 flex items-center">
+        <InputGroup size="sm" className="flex-1 min-w-0">
+          <InputGroup.Addon align="start"><MagnifyingGlassIcon className="size-4" /></InputGroup.Addon>
+          <InputGroup.Input ref={input} aria-label="Search mail" placeholder="Search mail" value={text} onChange={(e) => setText(e.target.value)} />
+        </InputGroup>
       </div>
       {!q.trim() ? (
         <div className="flex-1 flex items-center justify-center text-sm text-kumo-subtle p-8">Type to search subjects, senders, and bodies.</div>

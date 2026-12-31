@@ -308,4 +308,28 @@ describe("send edge cases", () => {
     expect(r.status).toBe(413);
     expect((await env.DB.prepare(`SELECT COUNT(*) AS n FROM drafts`).first<{ n: number }>())!.n).toBe(0);
   });
+
+  it("DELETE refuses a draft that is sending, and a deleted scheduled draft goes stale", async () => {
+    const { sid, mb, env } = await setup();
+    // 'sending' -> 409, and the row plus its R2 object survive.
+    const d1 = await makeDraft(sid, mb.id);
+    const fd = new FormData();
+    fd.set("file", new File([new Uint8Array(10)], "f.bin"));
+    const up = await (await apiForm(sid, `/drafts/${d1.id}/attachments`, fd)).json<any>();
+    const key = `drafts/${d1.id}/${up.id}`;
+    await env.DB.prepare(`UPDATE drafts SET status = 'sending' WHERE id = ?`).bind(d1.id).run();
+    const r1 = await api(sid, `/drafts/${d1.id}`, { method: "DELETE" });
+    expect(r1.status).toBe(409);
+    expect((await r1.json<any>()).error).toBe("draft_scheduled");
+    expect(await env.DB.prepare(`SELECT id FROM drafts WHERE id = ?`).bind(d1.id).first()).not.toBeNull();
+    expect(await env.ATTACHMENTS.get(key)).not.toBeNull();
+    // 'scheduled' -> 200; its timer later finds nothing to send.
+    const d2 = await makeDraft(sid, mb.id);
+    const at = Date.now() + 60_000;
+    await api(sid, "/send", { method: "POST", body: JSON.stringify({ draft_id: d2.id, send_at: at }) });
+    const r2 = await api(sid, `/drafts/${d2.id}`, { method: "DELETE" });
+    expect(r2.status).toBe(200);
+    const { sendScheduledDraft } = await import("../src/worker/send");
+    expect((await sendScheduledDraft(env, d2.id, at)).status).toBe("stale");
+  });
 });

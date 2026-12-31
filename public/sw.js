@@ -19,10 +19,10 @@ async function setBadge(count) {
 }
 
 /** Relay a mail push to every open tab so a focused page refetches instantly. */
-async function broadcastNewMail(badge) {
+async function broadcastNewMail() {
   try {
     const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    for (const w of wins) w.postMessage({ type: "heyflare:new-mail", badge });
+    for (const w of wins) w.postMessage({ type: "heyflare:new-mail" });
   } catch {
     /* no open windows to message */
   }
@@ -47,7 +47,7 @@ self.addEventListener("push", (event) => {
       }
       const data = { url };
       await setBadge(badge);
-      await broadcastNewMail(badge);
+      await broadcastNewMail();
       await self.registration.showNotification(title, {
         body,
         icon: "/icon-192.png",
@@ -65,7 +65,7 @@ self.addEventListener("notificationclick", (event) => {
     (async () => {
       // Opening the app — leave the badge; the page will sync the real unread count.
       // Signal every open tab too: the focused one refetches, the rest get the hint.
-      await broadcastNewMail(event.notification.data?.badge);
+      await broadcastNewMail();
       const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       for (const c of clients) {
         if ("focus" in c) {

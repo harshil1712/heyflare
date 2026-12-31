@@ -9,13 +9,14 @@ interface ToastOptions {
 }
 
 function show(title: string, variant: "default" | "success" | "error", { timeout, action }: ToastOptions = {}) {
-  const id = toasts.add({
+  const id: string = toasts.add({
     title,
     variant,
     // Anything with a button stays long enough to reach it.
     timeout: timeout ?? (action || variant === "error" ? 8000 : 4000),
     actions: action && [{ children: action.label, onClick: () => { toasts.close(id); action.onClick(); } }],
   });
+  return id;
 }
 
 export const toast = (title: string, options?: ToastOptions) => show(title, "default", options);

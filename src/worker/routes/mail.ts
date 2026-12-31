@@ -268,8 +268,8 @@ mail.post("/threads/actions", async (c) => {
       ).results.map((r) => r.email);
       if (senders.length) {
         const status = blocked ? "blocked" : "allowed";
-        // One upsert for every (mailbox, sender) pair the action names — senderStatuses reads
-        // the newest decision owner-wide, so every row for the sender must carry it.
+        // One upsert per (mailbox, sender) the action names — senderStatuses reads the newest
+        // decision owner-wide, so a single row per pair is enough.
         await db
           .prepare(
             `INSERT INTO contacts (id, account_id, email, name, screen_status, screened_at, first_seen_at, last_seen_at)

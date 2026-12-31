@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { DotsThreeIcon } from "@phosphor-icons/react";
-import { Banner, Button, DropdownMenu, Empty, Input, InputArea, LayerCard, LayerDialog, Select, SkeletonLine } from "@cloudflare/kumo";
+import { Badge, Banner, Button, DropdownMenu, Empty, Input, InputArea, InputGroup, LayerCard, LayerDialog, Select, SkeletonLine } from "@cloudflare/kumo";
 import { api, ApiError, keys, useDomains } from "../../api";
 import type { Domain } from "@shared/types";
 import { toast } from "../../lib/toast";
@@ -125,7 +125,7 @@ function DomainCard({ d, index, onVerify, onDelete, onAddMailbox, refresh }: {
       <LayerCard.Secondary className="flex items-center gap-2.5 px-4 py-3">
         <DomainTile name={d.name} index={index} size={20} className="shrink-0" />
         <button className="min-w-0 flex-1 truncate text-left text-base hover:underline underline-offset-2" onClick={() => nav(`/?domain=${d.id}`)}>{d.name}</button>
-        <span className="shrink-0 text-xs text-kumo-subtle">{d.status === "active" ? "Active" : d.status === "error" ? "Error" : "Pending"}</span>
+        <Badge className="shrink-0" variant={d.status === "active" ? "success" : d.status === "error" ? "error" : "warning"}>{d.status === "active" ? "Active" : d.status === "error" ? "Error" : "Pending"}</Badge>
         <DropdownMenu>
           <DropdownMenu.Trigger render={<Button variant="ghost" shape="square" size="sm" aria-label={`${d.name} actions`} icon={<DotsThreeIcon />} />} />
           <DropdownMenu.Content align="end">
@@ -135,7 +135,7 @@ function DomainCard({ d, index, onVerify, onDelete, onAddMailbox, refresh }: {
           </DropdownMenu.Content>
         </DropdownMenu>
       </LayerCard.Secondary>
-      <div className="space-y-3 px-4 py-3">
+      <LayerCard.Primary className="space-y-3">
         {d.error && <Banner variant="alert" size="sm" title={d.error} />}
         <div>
           <div className="mb-1.5 text-xs text-kumo-subtle">Addresses</div>
@@ -150,7 +150,10 @@ function DomainCard({ d, index, onVerify, onDelete, onAddMailbox, refresh }: {
             ))}
           </div>
           <div className="mt-2 flex max-w-md flex-wrap gap-2">
-            <Input aria-label="Address" size="sm" placeholder={`name@${d.name}`} value={local} onChange={(e) => setLocal(e.target.value)} />
+            <InputGroup size="sm" className="min-w-0 max-w-56">
+              <InputGroup.Input aria-label="Address" placeholder="name" value={local} onChange={(e) => setLocal(e.target.value)} />
+              <InputGroup.Addon align="end">@{d.name}</InputGroup.Addon>
+            </InputGroup>
             <Input aria-label="Display name" size="sm" className="w-36" placeholder="Display name" value={dn} onChange={(e) => setDn(e.target.value)} />
             <Button variant="outline" size="sm" disabled={!local.trim()} onClick={async () => { if (await onAddMailbox(d, local.trim(), dn)) { setLocal(""); setDn(""); } }}>Add</Button>
           </div>
@@ -159,7 +162,7 @@ function DomainCard({ d, index, onVerify, onDelete, onAddMailbox, refresh }: {
           <span className="text-kumo-subtle">Mail to any other address:</span>
           <Select size="sm" className="w-56" value={d.catch_all_account_id ?? "reject"} onValueChange={(v) => setCatchAll(v ?? "reject")} items={catchAllItems} />
         </div>
-      </div>
+      </LayerCard.Primary>
 
       <LayerDialog.Root open={!!editMb} onOpenChange={(o) => !o && setEditMb(null)}>
         <LayerDialog.Content size="sm">

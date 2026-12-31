@@ -1,11 +1,9 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { keys } from "../api";
-import { syncAppBadge } from "./push";
 
 /** Message the service worker broadcasts when a mail push arrives. */
 interface NewMailMessage {
   type: "heyflare:new-mail";
-  badge?: number;
 }
 
 function isNewMailMessage(data: unknown): data is NewMailMessage {
@@ -24,7 +22,5 @@ export function installSwMessageListener(queryClient: QueryClient): void {
     // Core mail caches — the same prefixes the action mutations sweep.
     queryClient.invalidateQueries({ queryKey: keys.counts });
     queryClient.invalidateQueries({ queryKey: ["threads"] });
-    // Cheap: keeps the OS badge honest on platforms where the page owns the badge.
-    if (typeof event.data.badge === "number") void syncAppBadge(event.data.badge);
   });
 }

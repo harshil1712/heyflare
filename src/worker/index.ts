@@ -27,7 +27,7 @@ app.onError((err, c) => {
 app.route("/auth", authRoutes);
 
 const api = new Hono<AppEnv>();
-// Anonymous GET /api/me -> { user: null, setup_required } (used by the register page)
+// Anonymous GET /api/me -> { user: null, setup_required } (used by the login and setup pages)
 api.get("/me", async (c, next) => {
   const user = await getSessionUser(c);
   if (user) return next();

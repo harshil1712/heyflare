@@ -1,7 +1,7 @@
-import { Hono, type Context } from "hono";
+import { Hono } from "hono";
 import type { AppEnv } from "../env";
 import type { LabelRow, UserRow } from "../db";
-import { now, toMailbox, toUser, toLabel, safeJson } from "../db";
+import { toMailbox, toUser, toLabel, safeJson } from "../db";
 import { hashPassword, verifyPassword } from "../auth";
 import { generateSecret, otpauthUrl, verifyTotp, generateRecoveryCodes, hashRecoveryCode, matchRecoveryCode } from "../totp";
 import type { PasswordChangeBody, RecoveryCodesResponse, TwoFactorCodeBody, TwoFactorDisableBody, TwoFactorSetupResponse, TwoFactorStatus, UserSettings } from "@shared/types";
@@ -42,18 +42,13 @@ me.post("/password", async (c) => {
     // A leaked password also leaks existing sessions — kill every one but the caller's.
     c.env.DB.prepare(`DELETE FROM sessions WHERE user_id = ? AND id <> ?`).bind(user.id, c.get("sessionId")),
   ]);
-  return c.json({ ok: true, at: now() });
+  return c.json({ ok: true });
 });
 
 // ---------- Two-factor authentication ----------
 
 function recoveryList(u: UserRow): string[] {
   return safeJson<string[]>(u.recovery_codes_json ?? "[]", []);
-}
-
-async function freshUser(c: Context<AppEnv>): Promise<UserRow> {
-  const id = c.get("user").id;
-  return (await c.env.DB.prepare(`SELECT * FROM users WHERE id = ?`).bind(id).first<UserRow>())!;
 }
 
 /** A valid TOTP code, or an unused recovery code (which gets consumed). */
@@ -69,13 +64,13 @@ async function checkSecondFactor(db: D1Database, u: UserRow, code: string): Prom
 }
 
 me.get("/2fa", async (c) => {
-  const u = await freshUser(c);
+  const u = c.get("user");
   const out: TwoFactorStatus = { enabled: !!u.totp_enabled, recovery_left: u.totp_enabled ? recoveryList(u).length : 0 };
   return c.json(out);
 });
 
 me.post("/2fa/setup", async (c) => {
-  const u = await freshUser(c);
+  const u = c.get("user");
   if (u.totp_enabled) return c.json({ error: "already_enabled" }, 400);
   const secret = generateSecret();
   await c.env.DB.prepare(`UPDATE users SET totp_secret = ?, totp_enabled = 0 WHERE id = ?`).bind(secret, u.id).run();
@@ -84,7 +79,7 @@ me.post("/2fa/setup", async (c) => {
 });
 
 me.post("/2fa/enable", async (c) => {
-  const u = await freshUser(c);
+  const u = c.get("user");
   const body = await c.req.json<TwoFactorCodeBody>().catch(() => ({}) as any);
   if (u.totp_enabled) return c.json({ error: "already_enabled" }, 400);
   if (!u.totp_secret) return c.json({ error: "setup_first" }, 400);
@@ -97,7 +92,7 @@ me.post("/2fa/enable", async (c) => {
 });
 
 me.post("/2fa/recovery-codes", async (c) => {
-  const u = await freshUser(c);
+  const u = c.get("user");
   const body = await c.req.json<TwoFactorCodeBody>().catch(() => ({}) as any);
   if (!u.totp_enabled || !u.totp_secret) return c.json({ error: "not_enabled" }, 400);
   if (!(await verifyTotp(u.totp_secret, body.code ?? ""))) return c.json({ error: "invalid_code" }, 400);
@@ -109,7 +104,7 @@ me.post("/2fa/recovery-codes", async (c) => {
 });
 
 me.post("/2fa/disable", async (c) => {
-  const u = await freshUser(c);
+  const u = c.get("user");
   const body = await c.req.json<TwoFactorDisableBody>().catch(() => ({}) as any);
   if (!(await verifyPassword(body.password ?? "", u.password_hash))) return c.json({ error: "invalid_credentials" }, 401);
   if (u.totp_enabled && !(await checkSecondFactor(c.env.DB, u, body.code ?? ""))) return c.json({ error: "invalid_code" }, 400);

@@ -43,7 +43,7 @@ export default function Setup() {
         <Input label="Your name" placeholder="Farhan" value={name} onChange={(e) => setName(e.target.value)} autoFocus autoComplete="name" />
         <Input label="Email" type="email" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" description="Used to log in." />
         <Input label="Password" type="password" placeholder="At least 8 characters" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} autoComplete="new-password" error={err || undefined} />
-        <Button type="submit" variant="primary" className="w-full" loading={busy}>
+        <Button type="submit" variant="primary" className="w-full justify-center" loading={busy}>
           Create my login
         </Button>
         <p className="text-xs text-kumo-subtle">Next, add your first domain from Settings.</p>

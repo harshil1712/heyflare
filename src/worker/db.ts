@@ -8,7 +8,6 @@ export interface UserRow {
   password_hash: string;
   settings_json: string;
   created_at: number;
-  last_login_at: number | null;
   totp_secret?: string | null;
   totp_enabled?: number;
   recovery_codes_json?: string;
@@ -84,10 +83,8 @@ export interface MessageRow {
   in_reply_to: string;
   references_header: string;
   list_unsubscribe: string;
-  gmail_labels_json: string;
   has_attachments: number;
   trackers_json: string;
-  size_estimate: number;
   created_at: number;
 }
 
@@ -216,7 +213,6 @@ export function toUser(r: UserRow): User {
     name: r.name,
     settings: safeJson(r.settings_json, {}),
     created_at: r.created_at,
-    two_factor_enabled: !!r.totp_enabled,
   };
 }
 
@@ -250,20 +246,16 @@ export function toThreadSummary(r: ThreadRow): ThreadSummary {
     last_from: { email: r.last_from_email, name: r.last_from_name },
     message_count: r.message_count,
     last_message_at: r.last_message_at,
-    sent_only: !!r.is_sent_only,
   };
 }
 
 function toAttachment(r: AttachmentRow): Attachment {
   return {
     id: r.id,
-    message_id: r.message_id,
-    thread_id: r.thread_id,
     filename: r.filename,
     mime_type: r.mime_type,
     size: r.size,
     is_inline: !!r.is_inline,
-    created_at: r.created_at,
   };
 }
 
@@ -302,7 +294,6 @@ export function toMessage(r: MessageRow, attachments: AttachmentRow[] = []): Mes
     from: { email: r.from_email, name: r.from_name },
     to: safeJson<Address[]>(r.to_json, []),
     cc: safeJson<Address[]>(r.cc_json, []),
-    bcc: safeJson<Address[]>(r.bcc_json, []),
     reply_to: r.reply_to,
     subject: r.subject,
     date: r.date,
@@ -311,7 +302,6 @@ export function toMessage(r: MessageRow, attachments: AttachmentRow[] = []): Mes
     html_body: rewriteCidImages(r.html_body, r.id, attachments),
     is_from_me: !!r.is_from_me,
     unread: !!r.unread,
-    has_attachments: !!r.has_attachments,
     trackers: safeJson<string[]>(r.trackers_json, []),
     list_unsubscribe: r.list_unsubscribe,
     attachments: attachments.map((a) => toAttachment(a)),

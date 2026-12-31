@@ -68,11 +68,10 @@ export async function seedUser(opts: { email?: string; name?: string; password?:
     password_hash: await hashPassword(password),
     settings_json: JSON.stringify(opts.settings ?? {}),
     created_at: t,
-    last_login_at: t,
   };
   await db
-    .prepare(`INSERT INTO users (id, email, name, password_hash, settings_json, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-    .bind(user.id, user.email, user.name, user.password_hash, user.settings_json, user.created_at, user.last_login_at)
+    .prepare(`INSERT INTO users (id, email, name, password_hash, settings_json, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+    .bind(user.id, user.email, user.name, user.password_hash, user.settings_json, user.created_at)
     .run();
   return user;
 }

@@ -126,8 +126,7 @@ export function HtmlBody({ html, text, trackers = [] }: { html: string; text?: s
     doc.querySelectorAll("img").forEach((img) => img.addEventListener("load", resize));
     setTimeout(resize, 300);
     setTimeout(resize, 1500);
-    // Links inside the sandbox can't navigate the top frame, and the Mac webview swallows
-    // window.open — so intercept the click and hand the URL to the system browser.
+    // Links inside the sandbox can't navigate the page — open them in a new tab instead.
     doc.querySelectorAll<HTMLAnchorElement>("a[href]").forEach((a) => {
       a.setAttribute("target", "_blank");
       a.setAttribute("rel", "noopener noreferrer");
