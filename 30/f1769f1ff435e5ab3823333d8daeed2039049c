@@ -1,0 +1,50 @@
+src/web/components/HtmlBody.tsx
+  s_d946482b413868::t_03fe88a746b074 63
+  s_d946482b413868::t_ce4ab786a1ca1b 96-99
+  s_d946482b413868::t_ae1cd62880386b 100-102
+src/web/components/ThreadList.tsx
+  s_d946482b413868::t_dac05b98cb0266 311-312
+  s_d946482b413868::t_c03123c529e4de 86
+  s_d946482b413868::t_acec2fa31a110a 293
+  s_d946482b413868::t_3f010759c904f3 118
+src/web/components/Shell.tsx
+  s_d946482b413868::t_5e8cd01b54dbf7 254
+  s_d946482b413868::t_99565308a738a7 303
+  s_d946482b413868::t_3e30e441a1ef02 226
+src/web/index.css
+  s_d946482b413868::t_1feef63f3c2cf2 89
+  s_d946482b413868::t_6c09d95f8e3a31 84-85,88
+  s_d946482b413868::t_2d3db3389c9da2 83,86
+  s_d946482b413868::t_715cededa18f29 87
+src/web/pages/SettingsPage.tsx
+  s_d946482b413868::t_e264e4dccd41fb 24
+  s_d946482b413868::t_7c4623e5e5c3e4 23
+  s_d946482b413868::t_f4e71a985c1f50 27
+src/web/components/Composer.tsx
+  s_d946482b413868::t_a60d1928c4d6eb 392
+  s_d946482b413868::t_1a297019ec1c48 389
+  s_d946482b413868::t_802b9b800b08e5 369
+  s_d946482b413868::t_2e2554c9e6b549 476
+src/web/pages/settings/Domains.tsx
+  s_d946482b413868::t_cc3d8b3f803cd9 71
+  s_d946482b413868::t_0dba96e5f7974c 161,163
+  s_d946482b413868::t_24728d90d90760 157-158
+  s_d946482b413868::t_4d1346a763db86 155
+  s_d946482b413868::t_3eca9c60795514 153
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "30f1769f1ff435e5ab3823333d8daeed2039049c",
+  "prompts": {},
+  "sessions": {
+    "s_d946482b413868": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "sweet-marmoset",
+        "model": "unknown"
+      },
+      "human_author": "Harshil Agrawal <git@harshil.dev>"
+    }
+  }
+}
