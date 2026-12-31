@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { CalendarDotsIcon, LinkIcon, ListBulletsIcon, ListNumbersIcon, PaperclipIcon, PaperPlaneTiltIcon, QuotesIcon, TextBolderIcon, TextItalicIcon, TextUnderlineIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
+import { CalendarDotsIcon, LinkIcon, ListBulletsIcon, ListNumbersIcon, PaperclipIcon, PaperPlaneTiltIcon, QuotesIcon, SparkleIcon, TextBolderIcon, TextItalicIcon, TextUnderlineIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
 import { Button, Input, LayerDialog, Loader, Popover, Select, TagInput, Tooltip, cn } from "@cloudflare/kumo";
 import type { Address, Draft } from "@shared/types";
-import { api, useMe, useSuggest } from "../api";
+import { api, assistantDraft, useMe, useSuggest } from "../api";
 import { useCompose } from "../App";
 import { formatAddress, parseAddress } from "../lib/address";
 import { fmtFull, fmtSize, textToHtml } from "../lib/format";
@@ -117,7 +117,7 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
   const [status, setStatus] = useState("");
   const [open, setOpen] = useState(true);
   const [sending, setSending] = useState(false);
-  const [ask, setAsk] = useState<"discard" | "subject" | null>(null);
+  const [ask, setAsk] = useState<"discard" | "subject" | "brackets" | null>(null);
   const [dragging, setDragging] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
   const [customTime, setCustomTime] = useState("");
@@ -139,12 +139,32 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
   const toInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const selection = useRef<Range | null>(null);
+  // Assistant row: its prompt, and what the last draft used / still needs.
+  const [aiRequest, setAiRequest] = useState("");
+  const [aiRunning, setAiRunning] = useState(false);
+  const [aiNote, setAiNote] = useState<{ sources: string[] | null; brackets: boolean } | null>(null);
+  const [hasText, setHasText] = useState(false);
+  const [bracketsLeft, setBracketsLeft] = useState<string[]>([]);
+  const pendingSend = useRef<number | undefined>(undefined);
+  const closed = useRef(false);
 
+  /** The composer's own markup — signature excluded — for emptiness and the assistant. */
+  const ownHtml = () => {
+    const el = body.current?.cloneNode(true) as HTMLElement | undefined;
+    el?.querySelector("[data-signature]")?.remove();
+    return el;
+  };
+  /** Own text with line breaks kept (textContent alone drops them). */
+  const bodyText = () => {
+    const el = ownHtml();
+    if (!el) return "";
+    el.querySelectorAll("br").forEach((b) => b.replaceWith("\n"));
+    el.querySelectorAll("div,p,li,blockquote").forEach((b) => b.append("\n"));
+    return (el.textContent ?? "").replace(/\n{3,}/g, "\n\n").trim();
+  };
   const isEmpty = () => {
-    const text = body.current.cloneNode(true) as HTMLElement;
-    text.querySelector("[data-signature]")?.remove();
     const f = latest.current.fields;
-    return !text.textContent?.trim() && !f.subject.trim() && !f.to.length && !f.cc.length && !f.bcc.length && !latest.current.files.length;
+    return !ownHtml()?.textContent?.trim() && !f.subject.trim() && !f.to.length && !f.cc.length && !f.bcc.length && !latest.current.files.length;
   };
 
   /** Write the current state to the draft. One save at a time, so an older one can't land last. */
@@ -176,6 +196,7 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
 
   const edited = () => {
     unsaved.current = touched.current = true;
+    setHasText(!!bodyText());
     clearTimeout(autosave.current);
     autosave.current = window.setTimeout(() => !isEmpty() && save().catch(toast.error), 1500);
   };
@@ -186,9 +207,12 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
   };
 
   useEffect(() => {
+    closed.current = false; // StrictMode mounts twice in dev
+    setHasText(!!bodyText());
     // Saving a forward right away copies the original's files, so they show up here.
     if (seed.copy_attachments_from) save().catch(toast.error);
     return () => {
+      closed.current = true;
       clearTimeout(autosave.current);
       if (unsaved.current && !isEmpty()) save().catch(toast.error);
     };
@@ -274,13 +298,57 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
     else format("createLink", url);
   };
 
-  const send = async (sendAt?: number, withoutSubject = false) => {
+  const assist = async () => {
+    const current = bodyText();
+    if (aiRunning || (!aiRequest.trim() && !current && !isReply)) return;
+    setAiRunning(true);
+    try {
+      const r = await assistantDraft({
+        mailbox_id: latest.current.fields.mailboxId,
+        thread_id: draft?.thread_id ?? seed.thread_id,
+        request: aiRequest.trim(),
+        current,
+      });
+      if (closed.current) return;
+      // The box isn't editable while running — flip it back before inserting.
+      flushSync(() => setAiRunning(false));
+      // Replace everything before the signature so native undo brings the old text back.
+      const sig = body.current.querySelector("[data-signature]");
+      const range = document.createRange();
+      range.selectNodeContents(body.current);
+      if (sig) range.setEndBefore(sig);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+      body.current.focus();
+      // The empty line before the signature comes from the trailing break.
+      document.execCommand("insertHTML", false, `${textToHtml(r.text)}${sig ? "<br><br>" : ""}`);
+      setAiRequest("");
+      setAiNote({ sources: r.sources.length ? r.sources : null, brackets: /\[[^\[\]\n]{2,80}\]/.test(r.text) });
+      edited();
+    } catch (e) {
+      if (!closed.current) toast.error(e);
+    } finally {
+      if (!closed.current) setAiRunning(false);
+    }
+  };
+
+  const send = async (sendAt?: number, withoutSubject = false, bracketsOk = false) => {
     // A shortcut or menu can fire while an address is still being typed; leaving the field commits it.
     flushSync(() => (document.activeElement as HTMLElement | null)?.blur());
     const f = latest.current.fields;
     if ([...root.current!.querySelectorAll<HTMLInputElement>("input[list]")].some((i) => i.value.trim())) return void toast.error("One of the addresses isn't complete.");
     if (!f.to.length && !f.cc.length && !f.bcc.length) return void toast.error("Add at least one recipient.");
     if (!f.subject.trim() && !isReply && !withoutSubject && !sendAt) return setAsk("subject");
+    // An assistant draft may still carry its [brackets]; ask before they go out the door.
+    if (!bracketsOk) {
+      const left = bodyText().match(/\[[^\[\]\n]{2,80}\]/g) ?? [];
+      if (left.length) {
+        pendingSend.current = sendAt;
+        setBracketsLeft(left);
+        return setAsk("brackets");
+      }
+    }
     setSending(true);
     try {
       await Promise.all(uploads.current.values());
@@ -307,7 +375,7 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
             ref={root}
             className="flex flex-col gap-3"
             onKeyDown={(e) => {
-              if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || sending) return;
+              if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || sending || aiRunning) return;
               e.preventDefault();
               void send();
             }}
@@ -341,7 +409,7 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
             <div className={cn("rounded-lg ring ring-kumo-line focus-within:ring-kumo-focus", dragging && "ring-2 ring-kumo-brand")}>
               <div
                 ref={(el) => { if (el) body.current = el; }}
-                contentEditable
+                contentEditable={!aiRunning}
                 suppressContentEditableWarning
                 role="textbox"
                 aria-multiline
@@ -363,6 +431,41 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
                   </div>
                   {showQuote && <div className={cn("max-h-48 overflow-y-auto p-2 text-sm text-kumo-subtle [&_img]:max-w-full", !fields.includeQuote && "line-through")} dangerouslySetInnerHTML={{ __html: quote }} />}
                 </div>
+              )}
+            </div>
+
+            <div>
+              <div className="flex gap-2">
+                <Input
+                  className="min-w-0 flex-1"
+                  aria-label="Tell the assistant what to write"
+                  placeholder={isReply && !hasText ? "Draft a reply, or say what to write" : "Tell the assistant what to write"}
+                  value={aiRequest}
+                  onChange={(e) => setAiRequest(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.metaKey && !e.ctrlKey) {
+                      e.preventDefault();
+                      void assist();
+                    }
+                  }}
+                  disabled={aiRunning}
+                />
+                <Button
+                  variant="outline"
+                  icon={<SparkleIcon />}
+                  loading={aiRunning}
+                  disabled={!aiRequest.trim() && !hasText && !isReply}
+                  onClick={() => void assist()}
+                >
+                  {hasText ? "Rewrite" : "Draft"}
+                </Button>
+              </div>
+              {aiNote && (
+                <p className="mt-1 text-xs text-kumo-subtle" aria-live="polite">
+                  {aiNote.sources ? `Looked at ${aiNote.sources.join(", ")}.` : ""}
+                  {aiNote.sources && aiNote.brackets ? " " : ""}
+                  {aiNote.brackets ? "Fill in the parts in [brackets] before you send." : ""}
+                </p>
               )}
             </div>
 
@@ -414,7 +517,7 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
               <span className="ml-auto pr-1 text-sm text-kumo-subtle" aria-live="polite">{status}</span>
               <Tooltip content="Discard" render={<Button variant="ghost" size="sm" shape="square" aria-label="Discard" icon={<TrashIcon />} onClick={() => (isEmpty() ? void discard() : setAsk("discard"))} />} />
               <Popover>
-                <Popover.Trigger render={<Button variant="ghost" size="sm" shape="square" aria-label="Send later" icon={<CalendarDotsIcon />} disabled={sending} />} />
+                <Popover.Trigger render={<Button variant="ghost" size="sm" shape="square" aria-label="Send later" icon={<CalendarDotsIcon />} disabled={sending || aiRunning} />} />
                 <Popover.Content align="end">
                   <Popover.Title>Send later</Popover.Title>
                   <div className="mt-2 flex w-64 flex-col gap-1">
@@ -428,7 +531,7 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
                   </div>
                 </Popover.Content>
               </Popover>
-              <Button variant="primary" icon={<PaperPlaneTiltIcon />} loading={sending} title="⌘ Enter" onClick={() => void send()}>Send</Button>
+              <Button variant="primary" icon={<PaperPlaneTiltIcon />} loading={sending} disabled={aiRunning} title="⌘ Enter" onClick={() => void send()}>Send</Button>
             </div>
           </div>
         </LayerDialog.Body>
@@ -439,6 +542,9 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
       </Confirm>
       <Confirm open={ask === "subject"} onClose={() => setAsk(null)} onConfirm={() => void send(undefined, true)} title="Send without a subject?" action="Send" destructive={false}>
         The recipient will see an empty subject line.
+      </Confirm>
+      <Confirm open={ask === "brackets"} onClose={() => setAsk(null)} onConfirm={() => void send(pendingSend.current, true, true)} title="Send with unfilled parts?" action="Send" destructive={false}>
+        These parts still need filling in: {bracketsLeft.join(", ")}
       </Confirm>
     </LayerDialog.Root>
   );

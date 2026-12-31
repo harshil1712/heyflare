@@ -31,13 +31,7 @@ export function fmtSize(bytes: number): string {
   return `${v < 10 && i > 0 ? v.toFixed(1) : Math.round(v)} ${units[i]}`;
 }
 
-export function escapeHtml(s: string): string {
-  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
-}
-
-export function textToHtml(s: string): string {
-  return escapeHtml(s).replace(/\r?\n/g, "<br>");
-}
+export { escapeHtml, textToHtml } from "@shared/html";
 
 export function unsubscribeTarget(header: string): { url?: string; mailto?: string } {
   const out: { url?: string; mailto?: string } = {};

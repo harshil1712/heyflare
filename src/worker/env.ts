@@ -20,6 +20,10 @@ export interface Env {
   VAPID_SUBJECT?: string;
   /** Attachment bytes: inbound/sent mail and stored draft attachments. */
   ATTACHMENTS: R2Bucket;
+  /** OAuth grants, codes and client registrations for the MCP endpoint. */
+  OAUTH_KV: KVNamespace;
+  /** AI Search namespace: one instance per domain id, feeding that domain's assistant. */
+  KNOWLEDGE: AiSearchNamespace;
 }
 
 export type Variables = {

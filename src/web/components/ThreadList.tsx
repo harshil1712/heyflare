@@ -14,6 +14,7 @@ import { fmtTime } from "../lib/format";
 import { mailboxDomain, type DomainGroup } from "../lib/domains";
 import { Confirm } from "./Confirm";
 import { DomainTile } from "./DomainTile";
+import { SwipeRow } from "./SwipeRow";
 import { useMe, type ThreadAction } from "../api";
 import { useThreadActions } from "../lib/thread-actions";
 import { ACTIONS, folderActions, type ActionDef } from "../lib/actions";
@@ -83,7 +84,7 @@ function ThreadRow({
       data-thread-id={t.id}
       className={cn(
         "group relative flex min-h-11 cursor-pointer items-start gap-3 border-b border-kumo-line px-3 py-2.5",
-        selected || checked ? "bg-kumo-tint" : "hover:bg-kumo-tint",
+        selected || checked ? "bg-kumo-tint" : "bg-kumo-base hover:bg-kumo-tint",
       )}
       onClick={() => {
         if (longPressed.current) {
@@ -250,26 +251,41 @@ export function ThreadListBody({
     run({ ...action, ids: checkedIds }, message);
   };
 
-  const row = (t: ThreadSummary) => (
-    <ThreadRow
-      key={t.id}
-      t={t}
-      groups={groups}
-      labels={labels}
-      folder={folder}
-      selected={activeId === t.id || cur?.id === t.id}
-      checked={checked.has(t.id)}
-      onAction={perform}
-      mine={mine}
-      onCheck={(id, on) =>
-        setChecked((s) => {
-          const n = new Set(s);
-          on ? n.add(id) : n.delete(id);
-          return n;
-        })
-      }
-    />
-  );
+  const row = (t: ThreadSummary) => {
+    // Touch swipe: left trashes (or asks to delete in spam/trash), right toggles read.
+    const doomedFolder = t.folder === "spam" || t.folder === "trash";
+    const left = doomedFolder
+      ? { label: "Delete", icon: ACTIONS.delete.icon, tone: "danger" as const, slideOut: false, run: () => perform(ACTIONS.delete, [t.id]) }
+      : { label: "Trash", icon: ACTIONS.trash.icon, tone: "danger" as const, slideOut: true, run: () => perform(ACTIONS.trash, [t.id]) };
+    const right = {
+      label: t.unread ? "Read" : "Unread",
+      icon: <EnvelopeOpenIcon />,
+      tone: "info" as const,
+      slideOut: false,
+      run: () => run({ ids: [t.id], action: t.unread ? "read" : "unread" }, t.unread ? "Marked read" : "Marked unread"),
+    };
+    return (
+      <SwipeRow key={t.id} left={left} right={right}>
+        <ThreadRow
+          t={t}
+          groups={groups}
+          labels={labels}
+          folder={folder}
+          selected={activeId === t.id || cur?.id === t.id}
+          checked={checked.has(t.id)}
+          onAction={perform}
+          mine={mine}
+          onCheck={(id, on) =>
+            setChecked((s) => {
+              const n = new Set(s);
+              on ? n.add(id) : n.delete(id);
+              return n;
+            })
+          }
+        />
+      </SwipeRow>
+    );
+  };
 
   const checkedFolders = new Set(all.filter((t) => checked.has(t.id)).map((t) => t.folder));
   const bulkActions = folderActions(checkedFolders.size === 1 ? [...checkedFolders][0]! : "inbox");

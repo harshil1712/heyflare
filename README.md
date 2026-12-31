@@ -19,11 +19,15 @@ no external services beyond Cloudflare itself.
 - **Compose** — write as any of your addresses, attachments, autosaved drafts, undo send (server-side),
   and scheduled sending up to a year out.
 - **Web Push** — notifications on desktop, Android, and installed iOS PWAs, with an app badge.
+- **Per-domain assistant** — give each domain instructions and reference files (stored in its own AI Search
+  instance) and the composer drafts or rewrites replies from them (Settings → Assistant).
+- **MCP server** — AI apps such as Claude connect to `/mcp` over OAuth: they can read and search mail and
+  write drafts, never send or permanently delete. Manage connected apps in Settings → Account.
 - Keyboard shortcuts, dark mode, two-factor auth, per-mailbox signatures.
 
 ## Stack
 
-Cloudflare Workers (Hono) + D1 + R2 + Workers AI + Workflows (send timers) + Email Routing/Sending + Web Push ·
+Cloudflare Workers (Hono) + D1 + R2 + Workers AI + AI Search + KV + Workflows (send timers) + Email Routing/Sending + Web Push ·
 React 19 + Vite + Tailwind v4 + Cloudflare Kumo (with Phosphor icons) · postal-mime parses inbound mail.
 
 ## Deploy
@@ -45,6 +49,20 @@ React 19 + Vite + Tailwind v4 + Cloudflare Kumo (with Phosphor icons) · postal-
 |---|---|
 | `CF_API_TOKEN` | Automatic Email Routing + DNS setup |
 | `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | Web Push — `npm run vapid` generates them |
+
+Bindings that need no secrets: `OAUTH_KV` (KV, OAuth grants/clients for `/mcp`, auto-provisioned) and
+`KNOWLEDGE` (AI Search namespace `heyflare`; each domain's assistant gets an instance named by domain id).
+
+### Connecting an MCP client
+
+Point any MCP-capable AI app at the worker — e.g. Claude Code:
+
+```sh
+claude mcp add --transport http heyflare https://<your-worker-host>/mcp
+```
+
+The first connect opens heyflare's consent page (`/authorize`): log in, pick the scopes
+(`mail:read` and/or `mail:write`), and approve. Disconnect apps under Settings → Account → Connected apps.
 
 ## Local development
 

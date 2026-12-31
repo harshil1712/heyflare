@@ -31,6 +31,7 @@ export interface DomainRow {
   status: "pending" | "active" | "error";
   catch_all_account_id: string | null;
   error: string | null;
+  assistant_instructions: string;
   created_at: number;
   updated_at: number;
 }

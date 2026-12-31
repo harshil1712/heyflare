@@ -2,12 +2,14 @@ import { useNavigate, useParams } from "react-router-dom";
 import { Tabs } from "@cloudflare/kumo";
 import DomainsTab from "./settings/Domains";
 import LabelsTab from "./settings/Labels";
+import AssistantTab from "./settings/Assistant";
 import MailTab from "./settings/Mail";
 import AccountTab from "./settings/Account";
 
 const TABS = [
   { value: "domains", label: "Domains" },
   { value: "labels", label: "Labels" },
+  { value: "assistant", label: "Assistant" },
   { value: "mail", label: "Mail" },
   { value: "account", label: "Account" },
 ] as const;
@@ -25,6 +27,7 @@ export default function SettingsPage() {
       <div className="max-w-2xl flex-1 overflow-y-auto px-6 py-5">
         {t === "domains" && <DomainsTab />}
         {t === "labels" && <LabelsTab />}
+        {t === "assistant" && <AssistantTab />}
         {t === "mail" && <MailTab />}
         {t === "account" && <AccountTab />}
       </div>

@@ -6,6 +6,7 @@ import { Shell } from "./components/Shell";
 import { Composer, type ComposeSeed } from "./components/Composer";
 import Login from "./pages/Login";
 import Setup from "./pages/Setup";
+import Consent from "./pages/Consent";
 
 interface ComposeRequest {
   seed: ComposeSeed;
@@ -45,6 +46,8 @@ export default function App() {
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/setup" element={<Setup />} />
+        {/* The Worker's /authorize serves this page with the consent payload embedded. */}
+        <Route path="/authorize" element={<Consent />} />
         <Route
           path="/*"
           element={

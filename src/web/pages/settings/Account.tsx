@@ -2,9 +2,12 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button, ClipboardText, Input, LayerDialog, Select } from "@cloudflare/kumo";
-import { api, keys, useMe } from "../../api";
+import { api, keys, useConnections, useMe, type Connection } from "../../api";
 import type * as T from "@shared/types";
+import { OAUTH_SCOPES, type MailScope } from "@shared/oauth";
 import { toast } from "../../lib/toast";
+import { Confirm } from "../../components/Confirm";
+import { fmtFull } from "../../lib/format";
 import { Section } from "./Section";
 
 export default function AccountTab() {
@@ -145,6 +148,7 @@ export default function AccountTab() {
           </LayerDialog.Actions>
         </LayerDialog.Content>
       </LayerDialog.Root>
+      <ConnectedApps />
       <Section title="Theme">
         <Select
           className="w-40"
@@ -158,5 +162,51 @@ export default function AccountTab() {
         <p className="mt-2 text-xs text-kumo-subtle">Signed in as {me.data?.user?.email}</p>
       </Section>
     </>
+  );
+}
+
+/** MCP clients that hold a grant (Claude and other AI apps connected to /mcp). */
+function ConnectedApps() {
+  const qc = useQueryClient();
+  const apps = useConnections();
+  const [drop, setDrop] = useState<Connection | null>(null);
+  const items = apps.data ?? [];
+  return (
+    <Section title="Connected apps" hint="Let an AI app such as Claude read your mail and write drafts. Add this address as a custom connector (MCP server).">
+      <ClipboardText size="base" text={`${location.origin}/mcp`} className="max-w-sm font-mono" />
+      {items.length > 0 && (
+        <ul className="mt-3 space-y-1">
+          {items.map((a) => (
+            <li key={a.id} className="flex items-center gap-2 py-1">
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm">{a.name}</div>
+                {a.scopes.map((s) => <div key={s} className="text-xs text-kumo-subtle">{OAUTH_SCOPES[s as MailScope] ?? s}</div>)}
+                <div className="text-xs text-kumo-subtle">Connected {fmtFull(a.created_at)}</div>
+              </div>
+              <Button variant="ghost" size="xs" onClick={() => setDrop(a)}>
+                Disconnect
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <Confirm
+        open={!!drop}
+        onClose={() => setDrop(null)}
+        onConfirm={() =>
+          void api.del(`/api/connections/${drop!.id}`).then(
+            () => {
+              qc.invalidateQueries({ queryKey: keys.connections });
+              toast.success("Disconnected");
+            },
+            toast.error,
+          )
+        }
+        title={`Disconnect ${drop?.name}?`}
+        action="Disconnect"
+      >
+        It loses access to your mail right away.
+      </Confirm>
+    </Section>
   );
 }

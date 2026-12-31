@@ -106,6 +106,25 @@ export const requireUser: MiddlewareHandler<AppEnv> = async (c, next) => {
 };
 
 /**
+ * The same user+accounts context `requireUser` sets, but for a known user id — used by the
+ * internal app the MCP tools call, which is never exposed over HTTP.
+ */
+export function asUser(userId: string): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    const [users, accounts] = await c.env.DB.batch([
+      c.env.DB.prepare(`SELECT * FROM users WHERE id = ?`).bind(userId),
+      c.env.DB.prepare(`SELECT * FROM accounts WHERE user_id = ? ORDER BY created_at ASC`).bind(userId),
+    ]);
+    const user = users.results[0] as unknown as UserRow | undefined;
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    c.set("sessionId", "");
+    c.set("user", user);
+    c.set("accounts", accounts.results as unknown as AccountRow[]);
+    await next();
+  };
+}
+
+/**
  * Mailbox scope. `?mailbox=<id>` narrows to one mailbox, `?domain=<id>` to a domain's mailboxes;
  * neither means every domain mailbox the user owns. An unknown or foreign id is a 404. A user
  * with no mailboxes gets an empty scope, not an error — routes return empty results.

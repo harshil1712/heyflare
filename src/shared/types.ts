@@ -124,6 +124,8 @@ export interface Domain {
   status: "pending" | "active" | "error";
   catch_all_account_id: string | null;
   error: string | null;
+  /** Free-text briefing for the domain's assistant (product facts, tone, rules). */
+  assistant_instructions: string;
   /** Present on POST /domains and /verify when the catch-all points elsewhere but mail still reaches us. */
   notice?: string | null;
   mailboxes: Mailbox[];

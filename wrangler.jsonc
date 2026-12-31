@@ -5,14 +5,14 @@
   "name": "heyflare",
   "main": "src/worker/index.ts",
   "compatibility_date": "2026-06-11",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   // Bundle migrations/*.sql as text so the Worker can apply them itself on first run.
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/auth/*"]
+    "run_worker_first": ["/api/*", "/auth/*", "/authorize", "/mcp", "/oauth/*", "/.well-known/*"]
   },
   "d1_databases": [
     { "binding": "DB", "database_name": "heyflare-db", "migrations_dir": "migrations" }
@@ -20,6 +20,10 @@
   "r2_buckets": [
     { "binding": "ATTACHMENTS", "bucket_name": "heyflare-attachments" }
   ],
+  // No id: wrangler creates the namespace on the first deploy and reuses the Worker's binding afterwards.
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  // One AI Search namespace; each domain's assistant gets an instance named by domain id, created lazily on first upload.
+  "ai_search_namespaces": [{ "binding": "KNOWLEDGE", "namespace": "heyflare" }],
   // One daily cron (dispatched by runCron in src/worker/index.ts): the Trash/Spam retention sweep
   // plus the scheduled-send backstop. Sends themselves fire as Workflow timers (TIMERS binding).
   "triggers": { "crons": ["0 4 * * *"] },

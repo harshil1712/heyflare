@@ -3,6 +3,7 @@ import type { AppEnv } from "../env";
 import type { LabelRow, UserRow } from "../db";
 import { toMailbox, toUser, toLabel, safeJson } from "../db";
 import { hashPassword, verifyPassword } from "../auth";
+import { revokeAllGrants } from "../oauth";
 import { generateSecret, otpauthUrl, verifyTotp, generateRecoveryCodes, hashRecoveryCode, matchRecoveryCode } from "../totp";
 import type { PasswordChangeBody, RecoveryCodesResponse, TwoFactorCodeBody, TwoFactorDisableBody, TwoFactorSetupResponse, TwoFactorStatus, UserSettings } from "@shared/types";
 
@@ -42,6 +43,8 @@ me.post("/password", async (c) => {
     // A leaked password also leaks existing sessions — kill every one but the caller's.
     c.env.DB.prepare(`DELETE FROM sessions WHERE user_id = ? AND id <> ?`).bind(user.id, c.get("sessionId")),
   ]);
+  // A leaked password also leaks OAuth grants — connected apps lose their access too.
+  await revokeAllGrants(c.env, user.id);
   return c.json({ ok: true });
 });
 

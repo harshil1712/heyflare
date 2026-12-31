@@ -25,4 +25,6 @@ Pushing to `main` deploys to production through Workers Builds, which runs `npm 
 - `gmail_thread_id`, `gmail_message_id` and `gmail_attachment_id` are old column names, still in use. Nothing in the app talks to Gmail.
 - Attachment bytes are in R2 under `att/` and `drafts/`. Everything else is in D1.
 - When storing inbound mail fails, throw. `setReject` bounces the mail for good, so it is only for mail that can never be accepted.
-- Spam and label prompts in `src/worker/ai/triage.ts` were checked against real mail. Check them again before changing them.
+- Spam and label prompts in `src/worker/ai/triage.ts` were checked against real mail. Check them again before changing them. The assistant prompt and model in `src/worker/ai/assistant.ts` were compared on sample mail (made-up facts, false claims, injected instructions). Compare again before changing them.
+- MCP tools (`src/worker/mcp.ts`) call the same HTTP routes the web app uses, internally — they can never send mail or delete it for good.
+- Each domain's AI Search instance is named by the domain id.

@@ -2,11 +2,8 @@ import type { ReactNode } from "react";
 import { Navigate, useSearchParams } from "react-router-dom";
 import { useMe } from "../api";
 
-/** Plain auth page: wordmark top-left, a 360px form centered, no card. */
-export function AuthLayout({ title, subtitle, children }: { title: string; subtitle?: ReactNode; children: ReactNode }) {
-  const me = useMe();
-  const [sp] = useSearchParams();
-  if (me.data?.user) return <Navigate to={sp.get("next") || "/"} replace />;
+/** Wordmark top-left, a 360px form centered, no card — no auth redirect of its own. */
+export function AuthFrame({ title, subtitle, children }: { title: string; subtitle?: ReactNode; children: ReactNode }) {
   return (
     <div className="min-h-screen bg-kumo-canvas flex flex-col">
       <div className="shrink-0 pt-safe min-h-6" />
@@ -23,4 +20,20 @@ export function AuthLayout({ title, subtitle, children }: { title: string; subti
       </div>
     </div>
   );
+}
+
+/** Plain auth page: AuthFrame plus "already signed in → next (or home)". */
+export function AuthLayout({ title, subtitle, children }: { title: string; subtitle?: ReactNode; children: ReactNode }) {
+  const me = useMe();
+  const [sp] = useSearchParams();
+  if (me.data?.user) {
+    const next = sp.get("next") || "/";
+    // /authorize is a Worker route, so the consent page needs a real navigation.
+    if (next.startsWith("/authorize")) {
+      location.assign(next);
+      return null;
+    }
+    return <Navigate to={next} replace />;
+  }
+  return <AuthFrame title={title} subtitle={subtitle}>{children}</AuthFrame>;
 }

@@ -24,7 +24,10 @@ export default function Login() {
 
   const finish = async () => {
     await qc.invalidateQueries({ queryKey: ["me"] });
-    nav(sp.get("next") || "/", { replace: true });
+    const next = sp.get("next") || "/";
+    // /authorize is a Worker route — a client-side nav would never reach it.
+    if (next.startsWith("/authorize")) return location.assign(next);
+    nav(next, { replace: true });
   };
 
   const submit = async (e: React.FormEvent) => {

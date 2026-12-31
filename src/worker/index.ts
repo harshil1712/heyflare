@@ -12,8 +12,11 @@ import labelRoutes from "./routes/labels";
 import composeRoutes from "./routes/compose";
 import domainRoutes from "./routes/domains";
 import pushRoutes from "./routes/push";
+import assistantRoutes from "./routes/assistant";
 import { handleInboundEmail } from "./inbound";
 import { ensureMigrations } from "./migrations";
+import { authorizeGet, authorizePost, connectionRoutes, fetchOauth, purgeOAuth } from "./oauth";
+import { fetchMcp } from "./mcp";
 
 export { TimerWorkflow } from "./timers";
 
@@ -26,6 +29,14 @@ app.onError((err, c) => {
 
 app.route("/auth", authRoutes);
 
+// OAuth for MCP clients (see oauth.ts); /authorize GET also serves the SPA's consent page.
+app.get("/authorize", authorizeGet);
+app.post("/authorize", authorizePost);
+app.all("/mcp", fetchMcp);
+app.all("/oauth/*", fetchOauth);
+app.all("/.well-known/oauth-authorization-server*", fetchOauth);
+app.all("/.well-known/oauth-protected-resource*", fetchMcp);
+
 const api = new Hono<AppEnv>();
 // Anonymous GET /api/me -> { user: null, setup_required } (used by the login and setup pages)
 api.get("/me", async (c, next) => {
@@ -36,6 +47,7 @@ api.get("/me", async (c, next) => {
 });
 api.use("*", requireUser);
 api.route("/me", meRoutes);
+api.route("/connections", connectionRoutes);
 api.route("/mailboxes", mailboxRoutes);
 api.route("/domains", domainRoutes);
 api.route("/push", pushRoutes);
@@ -46,13 +58,14 @@ scoped.route("/", mailRoutes); // threads, counts, search, attachments
 scoped.route("/contacts", contactRoutes);
 scoped.route("/labels", labelRoutes);
 scoped.route("/", composeRoutes); // drafts, send
+scoped.route("/assistant", assistantRoutes);
 api.route("/", scoped);
 
 api.notFound((c) => c.json({ error: "not_found" }, 404));
 app.route("/api", api);
 
 app.all("*", async (c) => {
-  if (c.req.path.startsWith("/api/") || c.req.path.startsWith("/auth/")) return c.json({ error: "not_found" }, 404);
+  if (c.req.path.startsWith("/api/") || c.req.path.startsWith("/auth/") || c.req.path.startsWith("/.well-known/")) return c.json({ error: "not_found" }, 404);
   return c.env.ASSETS.fetch(c.req.raw);
 });
 
@@ -72,13 +85,18 @@ async function runCron(env: Env) {
   } catch (e) {
     console.error("retention sweep failed", e);
   }
+  try {
+    await purgeOAuth(env);
+  } catch (e) {
+    console.error("oauth purge failed", e);
+  }
 }
 
 export default {
   fetch: async (request: Request, env: Env, ctx: ExecutionContext) => {
     const { pathname } = new URL(request.url);
     // Static assets never need the database; everything else gets a migrated schema first (cached after the first call).
-    if (pathname.startsWith("/api/") || pathname.startsWith("/auth/")) {
+    if (pathname.startsWith("/api/") || pathname.startsWith("/auth/") || pathname === "/mcp" || pathname === "/authorize") {
       try {
         await ensureMigrations(env);
       } catch (e) {
