@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { Navigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button, Input } from "@cloudflare/kumo";
 import { api, ApiError, useMe } from "../api";
@@ -14,21 +14,14 @@ export default function Login() {
   const [ticket, setTicket] = useState<string | null>(null);
   const [code, setCode] = useState("");
   const [recoveryMode, setRecoveryMode] = useState(false);
-  const nav = useNavigate();
   const qc = useQueryClient();
-  const [sp] = useSearchParams();
   const me = useMe();
   const loading = me.isLoading;
   const setupRequired = !!me.data?.setup_required;
   if (!loading && setupRequired) return <Navigate to="/setup" replace />;
 
-  const finish = async () => {
-    await qc.invalidateQueries({ queryKey: ["me"] });
-    const next = sp.get("next") || "/";
-    // /authorize is a Worker route — a client-side nav would never reach it.
-    if (next.startsWith("/authorize")) return location.assign(next);
-    nav(next, { replace: true });
-  };
+  // A fresh /api/me flips the AuthLayout redirect to `next` (or the inbox).
+  const finish = () => qc.invalidateQueries({ queryKey: ["me"] });
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();

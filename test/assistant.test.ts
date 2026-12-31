@@ -38,7 +38,6 @@ describe("assistant draft", () => {
 
   it("puts the domain's instructions in the prompt", async () => {
     const { d, mb, s } = await owner();
-    (testEnv() as any).KNOWLEDGE = fakeKnowledge().ns;
     const cap: { input?: { messages: { content: string }[] } } = {};
     (testEnv() as any).AI = okAi("x", cap);
     await testEnv().DB.prepare(`UPDATE domains SET assistant_instructions = ? WHERE id = ?`).bind("Always offer a discount.", d.id).run();
@@ -49,7 +48,6 @@ describe("assistant draft", () => {
 
   it("still drafts when the knowledge instance is missing", async () => {
     const { mb, s } = await owner();
-    (testEnv() as any).KNOWLEDGE = fakeKnowledge().ns; // get() throws "not found"
     (testEnv() as any).AI = okAi("still works");
     const res = await api(s, "/assistant/draft", { method: "POST", body: JSON.stringify({ mailbox_id: mb.id, request: "hello" }) });
     expect(res.status).toBe(200);
@@ -105,11 +103,9 @@ describe("domain knowledge", () => {
     expect((await api(s, `/domains/${d.id}/knowledge/${item.id}`, { method: "DELETE" })).status).toBe(200);
   });
 
-  it("rejects oversize and unsupported files, and foreign domains", async () => {
+  it("rejects oversize files and foreign domains", async () => {
     const { d, s } = await owner();
-    (testEnv() as any).KNOWLEDGE = fakeKnowledge().ns;
     expect((await upload(s, d.id, "big.md", 4 * 1024 * 1024 + 1)).status).toBe(413);
-    expect((await upload(s, d.id, "evil.exe")).status).toBe(400);
     const s2 = await insertSession((await seedUser()).id);
     expect((await upload(s2, d.id)).status).toBe(404);
   });

@@ -178,3 +178,17 @@ export interface SearchResult {
   /** Next page number, or null when this is the last page. */
   next: number | null;
 }
+
+export interface KnowledgeItem {
+  id: string;
+  name: string;
+  size: number;
+  status: "indexing" | "ready" | "failed";
+}
+
+export interface Connection {
+  id: string;
+  name: string;
+  scopes: string[];
+  created_at: number;
+}

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button, ClipboardText, Input, LayerDialog, Select } from "@cloudflare/kumo";
-import { api, keys, useConnections, useMe, type Connection } from "../../api";
+import { api, keys, useConnections, useMe } from "../../api";
 import type * as T from "@shared/types";
 import { OAUTH_SCOPES, type MailScope } from "@shared/oauth";
 import { toast } from "../../lib/toast";
@@ -169,7 +169,7 @@ export default function AccountTab() {
 function ConnectedApps() {
   const qc = useQueryClient();
   const apps = useConnections();
-  const [drop, setDrop] = useState<Connection | null>(null);
+  const [drop, setDrop] = useState<T.Connection | null>(null);
   const items = apps.data ?? [];
   return (
     <Section title="Connected apps" hint="Let an AI app such as Claude read your mail and write drafts. Add this address as a custom connector (MCP server).">

@@ -1,14 +1,16 @@
 import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Badge, Button, Empty, InputArea, LayerCard, SkeletonLine } from "@cloudflare/kumo";
-import { api, keys, useDomains, useKnowledge, type KnowledgeItem } from "../../api";
-import type { Domain } from "@shared/types";
-import { KNOWLEDGE_ACCEPT } from "@shared/knowledge";
+import { api, keys, useDomains, useKnowledge } from "../../api";
+import type { Domain, KnowledgeItem } from "@shared/types";
 import { toast } from "../../lib/toast";
 import { fmtSize } from "../../lib/format";
 import { Confirm } from "../../components/Confirm";
 import { DomainTile } from "../../components/DomainTile";
 import { Section } from "./Section";
+
+// Document types AI Search can index.
+const ACCEPT = ".txt,.md,.markdown,.html,.htm,.pdf,.docx,.odt,.csv,.xlsx,.xls,.ods,.json,.yaml,.yml,.xml";
 
 export default function AssistantTab() {
   const q = useDomains();
@@ -116,7 +118,7 @@ function DomainAssistant({ d, index }: { d: Domain; index: number }) {
               ref={fileInput}
               type="file"
               multiple
-              accept={KNOWLEDGE_ACCEPT}
+              accept={ACCEPT}
               hidden
               onChange={(e) => {
                 if (e.target.files) void addFiles(e.target.files);

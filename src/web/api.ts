@@ -97,8 +97,6 @@ function humanize(code: string): string {
     internal_error: "Something went wrong — try again.",
     migration_failed: "Database update failed.",
     file_too_large: "Files can be at most 4 MB.",
-    unsupported_file: "That file type can't be indexed.",
-    assistant_failed: "The assistant couldn't write a draft — try again.",
   };
   return map[code] || code.replace(/_/g, " ");
 }
@@ -366,28 +364,16 @@ export function useDomains(enabled = true) {
 }
 
 // ---------- Assistant / connected apps ----------
-export interface KnowledgeItem {
-  id: string;
-  name: string;
-  size: number;
-  status: "indexing" | "ready" | "failed";
-}
 export function useKnowledge(domainId: string) {
   return useQuery({
     queryKey: keys.knowledge(domainId),
-    queryFn: () => api.get<KnowledgeItem[]>(`/api/domains/${domainId}/knowledge`),
+    queryFn: () => api.get<T.KnowledgeItem[]>(`/api/domains/${domainId}/knowledge`),
     // Poll only while the indexer is still working.
     refetchInterval: (q) => (q.state.data?.some((f) => f.status === "indexing") ? 5_000 : false),
   });
 }
-export interface Connection {
-  id: string;
-  name: string;
-  scopes: string[];
-  created_at: number;
-}
 export function useConnections() {
-  return useQuery({ queryKey: keys.connections, queryFn: () => api.get<Connection[]>("/api/connections") });
+  return useQuery({ queryKey: keys.connections, queryFn: () => api.get<T.Connection[]>("/api/connections") });
 }
 export function assistantDraft(body: { mailbox_id: string; thread_id?: string; request?: string; current?: string }) {
   return api.post<{ text: string; sources: string[] }>("/api/assistant/draft", body);

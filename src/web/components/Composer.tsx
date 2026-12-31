@@ -7,7 +7,8 @@ import type { Address, Draft } from "@shared/types";
 import { api, assistantDraft, useMe, useSuggest } from "../api";
 import { useCompose } from "../App";
 import { formatAddress, parseAddress } from "../lib/address";
-import { fmtFull, fmtSize, textToHtml } from "../lib/format";
+import { fmtFull, fmtSize } from "../lib/format";
+import { textToHtml } from "@shared/html";
 import { sendDraft } from "../lib/send";
 import { toast } from "../lib/toast";
 import { Confirm } from "./Confirm";
@@ -117,7 +118,8 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
   const [status, setStatus] = useState("");
   const [open, setOpen] = useState(true);
   const [sending, setSending] = useState(false);
-  const [ask, setAsk] = useState<"discard" | "subject" | "brackets" | null>(null);
+  const [askDiscard, setAskDiscard] = useState(false);
+  const [warn, setWarn] = useState<{ sendAt?: number; warnings: string[] } | null>(null);
   const [dragging, setDragging] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
   const [customTime, setCustomTime] = useState("");
@@ -139,14 +141,11 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
   const toInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const selection = useRef<Range | null>(null);
-  // Assistant row: its prompt, and what the last draft used / still needs.
+  // Assistant row: its prompt, and the files the last draft leaned on.
   const [aiRequest, setAiRequest] = useState("");
   const [aiRunning, setAiRunning] = useState(false);
-  const [aiNote, setAiNote] = useState<{ sources: string[] | null; brackets: boolean } | null>(null);
+  const [aiSources, setAiSources] = useState<string[] | null>(null);
   const [hasText, setHasText] = useState(false);
-  const [bracketsLeft, setBracketsLeft] = useState<string[]>([]);
-  const pendingSend = useRef<number | undefined>(undefined);
-  const closed = useRef(false);
 
   /** The composer's own markup — signature excluded — for emptiness and the assistant. */
   const ownHtml = () => {
@@ -207,12 +206,10 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
   };
 
   useEffect(() => {
-    closed.current = false; // StrictMode mounts twice in dev
     setHasText(!!bodyText());
     // Saving a forward right away copies the original's files, so they show up here.
     if (seed.copy_attachments_from) save().catch(toast.error);
     return () => {
-      closed.current = true;
       clearTimeout(autosave.current);
       if (unsaved.current && !isEmpty()) save().catch(toast.error);
     };
@@ -309,7 +306,7 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
         request: aiRequest.trim(),
         current,
       });
-      if (closed.current) return;
+      if (!root.current) return; // closed mid-request
       // The box isn't editable while running — flip it back before inserting.
       flushSync(() => setAiRunning(false));
       // Replace everything before the signature so native undo brings the old text back.
@@ -324,31 +321,27 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
       // The empty line before the signature comes from the trailing break.
       document.execCommand("insertHTML", false, `${textToHtml(r.text)}${sig ? "<br><br>" : ""}`);
       setAiRequest("");
-      setAiNote({ sources: r.sources.length ? r.sources : null, brackets: /\[[^\[\]\n]{2,80}\]/.test(r.text) });
+      setAiSources(r.sources.length ? r.sources : null);
       edited();
     } catch (e) {
-      if (!closed.current) toast.error(e);
+      toast.error(e);
     } finally {
-      if (!closed.current) setAiRunning(false);
+      setAiRunning(false);
     }
   };
 
-  const send = async (sendAt?: number, withoutSubject = false, bracketsOk = false) => {
+  const send = async (sendAt?: number, confirmed = false) => {
     // A shortcut or menu can fire while an address is still being typed; leaving the field commits it.
     flushSync(() => (document.activeElement as HTMLElement | null)?.blur());
     const f = latest.current.fields;
     if ([...root.current!.querySelectorAll<HTMLInputElement>("input[list]")].some((i) => i.value.trim())) return void toast.error("One of the addresses isn't complete.");
     if (!f.to.length && !f.cc.length && !f.bcc.length) return void toast.error("Add at least one recipient.");
-    if (!f.subject.trim() && !isReply && !withoutSubject && !sendAt) return setAsk("subject");
+    const warnings: string[] = [];
+    if (!f.subject.trim() && !isReply && !sendAt) warnings.push("The subject is empty.");
     // An assistant draft may still carry its [brackets]; ask before they go out the door.
-    if (!bracketsOk) {
-      const left = bodyText().match(/\[[^\[\]\n]{2,80}\]/g) ?? [];
-      if (left.length) {
-        pendingSend.current = sendAt;
-        setBracketsLeft(left);
-        return setAsk("brackets");
-      }
-    }
+    const left = bodyText().match(/\[[^\[\]\n]{2,80}\]/g) ?? [];
+    if (left.length) warnings.push(`Still to fill in: ${left.join(", ")}.`);
+    if (warnings.length && !confirmed) return setWarn({ sendAt, warnings });
     setSending(true);
     try {
       await Promise.all(uploads.current.values());
@@ -460,11 +453,9 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
                   {hasText ? "Rewrite" : "Draft"}
                 </Button>
               </div>
-              {aiNote && (
+              {aiSources && (
                 <p className="mt-1 text-xs text-kumo-subtle" aria-live="polite">
-                  {aiNote.sources ? `Looked at ${aiNote.sources.join(", ")}.` : ""}
-                  {aiNote.sources && aiNote.brackets ? " " : ""}
-                  {aiNote.brackets ? "Fill in the parts in [brackets] before you send." : ""}
+                  Looked at {aiSources.join(", ")}.
                 </p>
               )}
             </div>
@@ -515,7 +506,7 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
               <Tooltip content="Attach files" render={<Button variant="ghost" size="sm" shape="square" aria-label="Attach files" icon={<PaperclipIcon />} onClick={() => fileInput.current?.click()} />} />
               <input ref={fileInput} type="file" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
               <span className="ml-auto pr-1 text-sm text-kumo-subtle" aria-live="polite">{status}</span>
-              <Tooltip content="Discard" render={<Button variant="ghost" size="sm" shape="square" aria-label="Discard" icon={<TrashIcon />} onClick={() => (isEmpty() ? void discard() : setAsk("discard"))} />} />
+              <Tooltip content="Discard" render={<Button variant="ghost" size="sm" shape="square" aria-label="Discard" icon={<TrashIcon />} onClick={() => (isEmpty() ? void discard() : setAskDiscard(true))} />} />
               <Popover>
                 <Popover.Trigger render={<Button variant="ghost" size="sm" shape="square" aria-label="Send later" icon={<CalendarDotsIcon />} disabled={sending || aiRunning} />} />
                 <Popover.Content align="end">
@@ -537,14 +528,11 @@ export function Composer({ seed, onClose }: { seed: ComposeSeed; onClose: () => 
         </LayerDialog.Body>
       </LayerDialog.Content>
 
-      <Confirm open={ask === "discard"} onClose={() => setAsk(null)} onConfirm={() => void discard()} title="Discard this message?" action="Discard">
+      <Confirm open={askDiscard} onClose={() => setAskDiscard(false)} onConfirm={() => void discard()} title="Discard this message?" action="Discard">
         The draft and its files are deleted.
       </Confirm>
-      <Confirm open={ask === "subject"} onClose={() => setAsk(null)} onConfirm={() => void send(undefined, true)} title="Send without a subject?" action="Send" destructive={false}>
-        The recipient will see an empty subject line.
-      </Confirm>
-      <Confirm open={ask === "brackets"} onClose={() => setAsk(null)} onConfirm={() => void send(pendingSend.current, true, true)} title="Send with unfilled parts?" action="Send" destructive={false}>
-        These parts still need filling in: {bracketsLeft.join(", ")}
+      <Confirm open={!!warn} onClose={() => setWarn(null)} onConfirm={() => warn && void send(warn.sendAt, true)} title="Send anyway?" action="Send" destructive={false}>
+        {warn?.warnings.join(" ")}
       </Confirm>
     </LayerDialog.Root>
   );

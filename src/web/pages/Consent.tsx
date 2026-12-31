@@ -12,14 +12,8 @@ interface ConsentPayload {
   error?: string;
 }
 
-function readPayload(): ConsentPayload {
-  try {
-    const el = document.getElementById("consent");
-    return el?.textContent ? (JSON.parse(el.textContent) as ConsentPayload) : {};
-  } catch {
-    return {};
-  }
-}
+// The Worker always embeds the payload, so a missing or broken script tag is a bug, not an edge case.
+const readPayload = (): ConsentPayload => JSON.parse(document.getElementById("consent")!.textContent!);
 
 /** /authorize — OAuth consent for MCP clients, served by the Worker with a JSON payload embedded. */
 export default function Consent() {

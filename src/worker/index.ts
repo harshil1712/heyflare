@@ -15,7 +15,7 @@ import pushRoutes from "./routes/push";
 import assistantRoutes from "./routes/assistant";
 import { handleInboundEmail } from "./inbound";
 import { ensureMigrations } from "./migrations";
-import { authorizeGet, authorizePost, connectionRoutes, fetchOauth, purgeOAuth } from "./oauth";
+import { authorize, connectionRoutes, fetchOauth } from "./oauth";
 import { fetchMcp } from "./mcp";
 
 export { TimerWorkflow } from "./timers";
@@ -30,8 +30,7 @@ app.onError((err, c) => {
 app.route("/auth", authRoutes);
 
 // OAuth for MCP clients (see oauth.ts); /authorize GET also serves the SPA's consent page.
-app.get("/authorize", authorizeGet);
-app.post("/authorize", authorizePost);
+app.on(["GET", "POST"], "/authorize", authorize);
 app.all("/mcp", fetchMcp);
 app.all("/oauth/*", fetchOauth);
 app.all("/.well-known/oauth-authorization-server*", fetchOauth);
@@ -84,11 +83,6 @@ async function runCron(env: Env) {
     await sweepRetention(env);
   } catch (e) {
     console.error("retention sweep failed", e);
-  }
-  try {
-    await purgeOAuth(env);
-  } catch (e) {
-    console.error("oauth purge failed", e);
   }
 }
 

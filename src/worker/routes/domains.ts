@@ -2,10 +2,9 @@ import { Hono, type Context } from "hono";
 import type { AppEnv, Env } from "../env";
 import type { AccountRow, DomainRow } from "../db";
 import { uid, now, toMailbox } from "../db";
-import type { Domain } from "@shared/types";
+import type { Domain, KnowledgeItem } from "@shared/types";
 import { deleteAccountData } from "../blobs";
 import { withKnowledge } from "../ai/assistant";
-import { knowledgeFileOk } from "@shared/knowledge";
 import {
   cfConfigured,
   findZone,
@@ -44,7 +43,7 @@ async function toDomain(env: Env, d: DomainRow): Promise<Domain> {
     status: d.status,
     catch_all_account_id: d.catch_all_account_id,
     error: d.error,
-    assistant_instructions: d.assistant_instructions ?? "",
+    assistant_instructions: d.assistant_instructions,
     mailboxes: mailboxes.map(toMailbox),
   };
 }
@@ -193,14 +192,10 @@ domains.delete("/:id", async (c) => {
   const boxes = await mailboxesFor(db, d.id);
   for (const acc of boxes) await deleteAccountData(c.env, acc.id);
   await db.prepare(`DELETE FROM domains WHERE id = ?`).bind(d.id).run();
-  // Its assistant's files live in an AI Search instance named after the domain; a missing
-  // one is fine, a real failure only gets logged — the domain itself is already gone.
-  try {
-    await c.env.KNOWLEDGE?.delete(d.id);
-  } catch (e) {
-    const msg = `${(e as Error)?.name} ${(e as Error)?.message}`;
-    if (!/not.?found/i.test(msg)) console.warn(JSON.stringify({ src: "domains", level: "warn", message: `Knowledge instance for ${d.id} not deleted: ${msg}` }));
-  }
+  // A domain that never had files has no instance, so this can fail harmlessly.
+  await c.env.KNOWLEDGE.delete(d.id).catch((e) =>
+    console.warn(JSON.stringify({ src: "domains", level: "warn", message: `Knowledge instance for ${d.id} not deleted: ${(e as Error).message}` }))
+  );
   return c.json({ ok: true });
 });
 
@@ -256,16 +251,8 @@ domains.post("/:id/mailboxes", async (c) => {
 
 // ---------- Assistant knowledge (per-domain AI Search instance) ----------
 const KNOWLEDGE_FILE_MAX = 4 * 1024 * 1024;
-const KNOWLEDGE_NAME_MAX = 128;
 
-interface KnowledgeItemOut {
-  id: string;
-  name: string;
-  size: number;
-  status: "indexing" | "ready" | "failed";
-}
-
-const toKnowledgeItem = (i: AiSearchItemInfo): KnowledgeItemOut => ({
+const toKnowledgeItem = (i: AiSearchItemInfo): KnowledgeItem => ({
   id: i.id,
   name: i.key,
   size: i.file_size ?? 0,
@@ -298,30 +285,19 @@ domains.post("/:id/knowledge", async (c) => {
   const file = form?.get("file");
   if (!(file instanceof File)) return c.json({ error: "file_required" }, 400);
   if (file.size > KNOWLEDGE_FILE_MAX) return c.json({ error: "file_too_large" }, 413);
-  const name = (file.name || "file").slice(0, KNOWLEDGE_NAME_MAX);
-  if (!knowledgeFileOk(name)) return c.json({ error: "unsupported_file" }, 400);
   // The instance is created lazily on the first file; `info` is a real lookup, so a missing
   // one falls back to create rather than failing the upload.
   const existing = await withKnowledge(c.env, d.id, async (kb) => ((await kb.info()) ? kb : null), null);
   const kb = existing ?? (await c.env.KNOWLEDGE.create({ id: d.id }));
   // A stream, because a File can't cross the binding.
-  const item = await kb.items.upload(name, file.stream());
+  const item = await kb.items.upload(file.name, file.stream());
   return c.json(toKnowledgeItem(item));
 });
 
 domains.delete("/:id/knowledge/:itemId", async (c) => {
   const d = await ownDomain(c, c.req.param("id"));
   if (!d) return c.json({ error: "not_found" }, 404);
-  const gone = await withKnowledge(
-    c.env,
-    d.id,
-    async (kb) => {
-      await kb.items.delete(c.req.param("itemId"));
-      return true;
-    },
-    false
-  );
-  if (!gone) return c.json({ error: "not_found" }, 404);
+  await c.env.KNOWLEDGE.get(d.id).items.delete(c.req.param("itemId"));
   return c.json({ ok: true });
 });
 

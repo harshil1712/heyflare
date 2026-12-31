@@ -9,12 +9,6 @@ export default defineConfig({
   build: { outDir: "dist", emptyOutDir: true },
   server: {
     port: 5173,
-    proxy: {
-      "/api": "http://localhost:8787",
-      "/auth": "http://localhost:8787",
-      "/oauth": "http://localhost:8787",
-      "/.well-known": "http://localhost:8787",
-      "/mcp": "http://localhost:8787",
-    },
+    proxy: { "/api": "http://localhost:8787", "/auth": "http://localhost:8787" },
   },
 });

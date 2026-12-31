@@ -253,15 +253,13 @@ export function ThreadListBody({
 
   const row = (t: ThreadSummary) => {
     // Touch swipe: left trashes (or asks to delete in spam/trash), right toggles read.
-    const doomedFolder = t.folder === "spam" || t.folder === "trash";
-    const left = doomedFolder
-      ? { label: "Delete", icon: ACTIONS.delete.icon, tone: "danger" as const, slideOut: false, run: () => perform(ACTIONS.delete, [t.id]) }
-      : { label: "Trash", icon: ACTIONS.trash.icon, tone: "danger" as const, slideOut: true, run: () => perform(ACTIONS.trash, [t.id]) };
+    const doomed = t.folder === "spam" || t.folder === "trash";
+    const a = doomed ? ACTIONS.delete : ACTIONS.trash;
+    const left = { label: doomed ? "Delete" : "Trash", icon: a.icon, armed: "bg-kumo-danger text-white", run: () => perform(a, [t.id]) };
     const right = {
       label: t.unread ? "Read" : "Unread",
       icon: <EnvelopeOpenIcon />,
-      tone: "info" as const,
-      slideOut: false,
+      armed: "bg-kumo-info text-white",
       run: () => run({ ids: [t.id], action: t.unread ? "read" : "unread" }, t.unread ? "Marked read" : "Marked unread"),
     };
     return (

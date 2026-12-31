@@ -14,7 +14,7 @@ async function setup() {
   const mb = await seedMailbox(u.id, { email: "hello@acme.test", domainId: d.id });
   const s = await insertSession(u.id);
   const token = await grantToken(["mail:read", "mail:write"], s);
-  return { u, d, mb, s, token };
+  return { u, d, mb, token };
 }
 
 describe("mcp tools", () => {
@@ -41,7 +41,7 @@ describe("mcp tools", () => {
   });
 
   it("drafts a reply with defaults, signature and escaped HTML", async () => {
-    const { mb, s, token } = await setup();
+    const { mb, token } = await setup();
     await testEnv().DB.prepare(`UPDATE accounts SET signature = ? WHERE id = ?`).bind("-- The Team\nacme.test", mb.id).run();
     const th = await seedThread(mb.id, { subject: "Pricing" });
     await seedMessage(mb.id, th.id, { from_email: "customer@x.test", subject: "Pricing", text: "What does it cost?" });
@@ -57,7 +57,6 @@ describe("mcp tools", () => {
     expect(draft.body_html).toContain("-- The Team<br>acme.test");
     const res = await mcpCall(token, "tools/call", { name: "create_draft", arguments: { body: "x" } });
     expect(res.json?.result?.isError).toBe(true);
-    void s;
   });
 
   it("moves threads and reads without touching unread", async () => {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DOMPurify from "dompurify";
 import { CaretDownIcon, ShieldCheckIcon } from "@phosphor-icons/react";
 import { Button, SkeletonLine, cn } from "@cloudflare/kumo";
-import { textToHtml } from "../lib/format";
+import { textToHtml } from "@shared/html";
 
 DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   if (node.tagName === "A") {

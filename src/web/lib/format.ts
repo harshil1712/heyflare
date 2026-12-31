@@ -31,8 +31,6 @@ export function fmtSize(bytes: number): string {
   return `${v < 10 && i > 0 ? v.toFixed(1) : Math.round(v)} ${units[i]}`;
 }
 
-export { escapeHtml, textToHtml } from "@shared/html";
-
 export function unsubscribeTarget(header: string): { url?: string; mailto?: string } {
   const out: { url?: string; mailto?: string } = {};
   const m = header.match(/<?(https?:\/\/[^>,\s]+)>?/i);

@@ -44,7 +44,7 @@ me.post("/password", async (c) => {
     c.env.DB.prepare(`DELETE FROM sessions WHERE user_id = ? AND id <> ?`).bind(user.id, c.get("sessionId")),
   ]);
   // A leaked password also leaks OAuth grants — connected apps lose their access too.
-  await revokeAllGrants(c.env, user.id);
+  await revokeAllGrants(c);
   return c.json({ ok: true });
 });
 
