@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { resetMigrationCache, runMigrations } from "../src/worker/migrations";
 import type { Env } from "../src/worker/env";
 
-/** Every base table that survives migration 0027, wiped between tests
+/** Every base table that survives migration 0028, wiped between tests
  *  (isolated storage is per file, not per test). */
 const TABLES = [
   "attachments",

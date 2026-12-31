@@ -5,12 +5,12 @@ import { DEFAULT_LABELS } from "../src/worker/ai/triage";
 import type { Env } from "../src/worker/env";
 
 // DB_UPGRADE is a second D1 binding (see vitest.config.ts) that the global test setup never migrates,
-// so this file can populate a real 0026 schema and upgrade it with 0027.
+// so this file can populate a real 0026 schema and upgrade it through 0028.
 const up = () => (env as unknown as { DB_UPGRADE: D1Database }).DB_UPGRADE;
 const upEnv = () => ({ DB: up() }) as unknown as Env;
 
 const m27 = MIGRATIONS.find((m) => m.name === "0027_domain_mail.sql")!;
-const before27 = MIGRATIONS.filter((m) => m !== m27);
+const before27 = MIGRATIONS.filter((m) => MIGRATIONS.indexOf(m) < MIGRATIONS.indexOf(m27));
 
 async function runList(list: typeof MIGRATIONS) {
   await up().prepare(`CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)`).run();
@@ -140,8 +140,8 @@ describe("migration 0027_domain_mail", () => {
       .bind(tid, accId, `gt-${tid}`, t, t, t, t)
       .run();
     await db
-      .prepare(`INSERT INTO messages (id, account_id, thread_id, gmail_message_id, from_email, to_json, cc_json, bcc_json, subject, date, snippet, text_body, html_body, is_from_me, unread, message_id_header, in_reply_to, references_header, list_unsubscribe, gmail_labels_json, has_attachments, trackers_json, size_estimate, created_at)
-        VALUES (?, ?, ?, 'gm-new', 'x@y.z', '[]', '[]', '[]', 's', ?, 'sn', 'body', '', 0, 0, '<m@x>', '', '', '', '[]', 0, '[]', 0, ?)`)
+      .prepare(`INSERT INTO messages (id, account_id, thread_id, gmail_message_id, from_email, to_json, cc_json, bcc_json, subject, date, snippet, text_body, html_body, is_from_me, unread, message_id_header, in_reply_to, references_header, list_unsubscribe, has_attachments, trackers_json, created_at)
+        VALUES (?, ?, ?, 'gm-new', 'x@y.z', '[]', '[]', '[]', 's', ?, 'sn', 'body', '', 0, 0, '<m@x>', '', '', '', 0, '[]', ?)`)
       .bind(crypto.randomUUID(), accId, tid, t, t)
       .run();
     await db.prepare(`UPDATE threads SET bucket = 'archive' WHERE id = ?`).bind(tid).run();
@@ -154,6 +154,39 @@ describe("migration 0027_domain_mail", () => {
     await runMigrations(upEnv()); // second run: nothing pending
     const rows = await up().prepare(`SELECT COUNT(*) AS n FROM labels`).first<{ n: number }>();
     expect(rows!.n).toBe(DEFAULT_LABELS.length);
+  });
+});
+
+describe("migration 0028_drop_unused_columns", () => {
+  it("keeps every row and field, and drops exactly the dead columns", async () => {
+    const { accId } = await populatedUpgrade();
+    const db = up();
+    for (const tbl of ["threads", "messages", "contacts"]) {
+      const { n } = (await db.prepare(`SELECT COUNT(*) AS n FROM ${tbl}`).first<{ n: number }>())!;
+      expect(n, tbl).toBeGreaterThan(0);
+    }
+    expect(await db.prepare(`SELECT COUNT(*) AS n FROM threads`).first<{ n: number }>()).toEqual({ n: 12 });
+    expect(await db.prepare(`SELECT COUNT(*) AS n FROM messages`).first<{ n: number }>()).toEqual({ n: 12 });
+    expect(await db.prepare(`SELECT COUNT(*) AS n FROM contacts`).first<{ n: number }>()).toEqual({ n: 5 });
+    const th = await db.prepare(`SELECT subject FROM threads WHERE id = 'th-imbox-0'`).first<{ subject: string }>();
+    expect(th!.subject).toBe("s");
+    const msg = await db.prepare(`SELECT text_body FROM messages WHERE id = 'msg-imbox-0'`).first<{ text_body: string }>();
+    expect(msg!.text_body).toBe("hello keyword body");
+
+    const dropped: Record<string, string[]> = {
+      accounts: ["provider", "access_token", "refresh_token", "token_expires_at", "history_id", "initial_sync_done", "initial_sync_page_token", "initial_sync_count", "sync_status", "sync_error", "last_synced_at", "cover_art", "avatar_url", "photos_synced_at", "contacts_changed_at", "scopes", "calendar_error", "gmail_watch_expiration", "gmail_watch_resource_id"],
+      contacts: ["notes", "avatar_url", "bundled", "message_count"],
+      threads: ["custom_subject", "seen", "reply_later", "reply_later_at", "set_aside", "set_aside_at", "bubble_up_at", "bubbled", "merged_into", "note", "trackers_blocked", "bundle_id"],
+      messages: ["gmail_labels_json", "size_estimate"],
+      attachments: ["r2_key"],
+    };
+    for (const [tbl, cols] of Object.entries(dropped)) {
+      const info = await db.prepare(`SELECT name FROM pragma_table_info('${tbl}')`).all<{ name: string }>();
+      const names = new Set(info.results.map((c) => c.name));
+      for (const c of cols) expect(names.has(c), `${tbl}.${c}`).toBe(false);
+    }
+    const acc = await db.prepare(`SELECT email FROM accounts WHERE id = ?`).bind(accId).first<{ email: string }>();
+    expect(acc!.email).toBe("me@example.com");
   });
 });
 

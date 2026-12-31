@@ -29,6 +29,7 @@ import m0024 from "../../migrations/0024_counts_backfill.sql";
 import m0025 from "../../migrations/0025_remove_non_mail_features.sql";
 import m0026 from "../../migrations/0026_drop_sync_log.sql";
 import m0027 from "../../migrations/0027_domain_mail.sql";
+import m0028 from "../../migrations/0028_drop_unused_columns.sql";
 
 export const MIGRATIONS: { name: string; sql: string }[] = [
   { name: "0001_init.sql", sql: m0001 },
@@ -58,6 +59,7 @@ export const MIGRATIONS: { name: string; sql: string }[] = [
   { name: "0025_remove_non_mail_features.sql", sql: m0025 },
   { name: "0026_drop_sync_log.sql", sql: m0026 },
   { name: "0027_domain_mail.sql", sql: m0027 },
+  { name: "0028_drop_unused_columns.sql", sql: m0028 },
 ];
 
 const LATEST_MIGRATION = MIGRATIONS[MIGRATIONS.length - 1]!.name;

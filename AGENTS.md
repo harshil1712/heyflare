@@ -21,8 +21,8 @@ Pushing to `main` deploys to production through Workers Builds, which runs `npm 
 
 ## Data
 
-- The Worker applies `migrations/` itself. 0001 to 0026 are already live, so never edit them. New ones also go in `src/worker/migrations.ts`.
-- Gmail rows were deleted on 2026-12-31, so every account is `provider = 'domain'`. Queries still filter on it.
+- The Worker applies `migrations/` itself. 0001 to 0028 are already live, so never edit them. New ones also go in `src/worker/migrations.ts`.
+- `gmail_thread_id`, `gmail_message_id` and `gmail_attachment_id` are old column names, still in use. Nothing in the app talks to Gmail.
 - Attachment bytes are in R2 under `att/` and `drafts/`. Everything else is in D1.
 - When storing inbound mail fails, throw. `setReject` bounces the mail for good, so it is only for mail that can never be accepted.
 - Spam and label prompts in `src/worker/ai/triage.ts` were checked against real mail. Check them again before changing them.
